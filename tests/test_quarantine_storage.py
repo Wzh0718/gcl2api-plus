@@ -104,3 +104,18 @@ async def test_detach_covers_fixed_proxy_ip_accounts(storage):
         )).fetchone()
     assert row == (None, None)
     assert cool[0] > 0
+
+
+@pytest.mark.asyncio
+async def test_first_403_is_written_once(storage):
+    """last_403_at 每轮刷新都会覆盖，first_403_at 必须保留最早一次。"""
+    await storage.store_credential("a.json", {"access_token": "t"}, mode="antigravity")
+    await storage.update_antigravity_account_health(
+        "a.json", last_403_at=100.0, first_403_at=100.0, last_403_category="account_forbidden"
+    )
+    await storage.update_antigravity_account_health(
+        "a.json", last_403_at=900.0, last_403_category="account_forbidden"
+    )
+    health = await storage.get_antigravity_account_health("a.json")
+    assert health["last_403_at"] == 900.0
+    assert health["first_403_at"] == 100.0

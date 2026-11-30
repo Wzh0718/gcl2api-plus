@@ -617,9 +617,23 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                 last_403_category TEXT,
                 last_403_reason TEXT,
                 last_403_at REAL,
+                first_403_at REAL,
                 updated_at REAL NOT NULL DEFAULT (unixepoch())
             )
         """)
+
+        # 首次 403 时刻：`last_403_at` 每轮健康检查都会覆盖，单独留一份。
+        async with db.execute("PRAGMA table_info(antigravity_account_health)") as cursor:
+            health_columns = {row[1] for row in await cursor.fetchall()}
+        if health_columns and "first_403_at" not in health_columns:
+            try:
+                await db.execute(
+                    "ALTER TABLE antigravity_account_health ADD COLUMN first_403_at REAL"
+                )
+                log.info("Added first_403_at to antigravity_account_health")
+            except Exception as exc:  # noqa: BLE001 - 并发升级幂等
+                if "duplicate column" not in str(exc).lower():
+                    raise
 
         # Deleted accounts reserve their last observed public exit for seven days.
         # Keep this separate from health: late probes must not extend the hold.
@@ -2164,6 +2178,7 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
             "credential_name", "egress_ip", "egress_country", "binding_status",
             "eligibility_status", "eligibility_reason", "eligibility_checked_at",
             "last_403_category", "last_403_reason", "last_403_at", "updated_at",
+            "first_403_at",
         )
         async with db.execute(
             f"SELECT {', '.join(columns)} FROM antigravity_account_health WHERE credential_name = ?",
@@ -2184,6 +2199,7 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
             "last_403_reason": None,
             "last_403_at": None,
             "updated_at": None,
+            "first_403_at": None,
         }
 
     async def is_antigravity_egress_ip_in_use(
@@ -2224,7 +2240,7 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
         allowed = {
             "egress_ip", "egress_country", "binding_status", "eligibility_status",
             "eligibility_reason", "eligibility_checked_at", "last_403_category",
-            "last_403_reason", "last_403_at",
+            "last_403_reason", "last_403_at", "first_403_at",
         }
         unknown = set(updates) - allowed
         if unknown:
@@ -2284,8 +2300,8 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                 """INSERT INTO antigravity_account_health(
                        credential_name, egress_ip, egress_country, binding_status,
                        eligibility_status, eligibility_reason, eligibility_checked_at,
-                       last_403_category, last_403_reason, last_403_at, updated_at
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       last_403_category, last_403_reason, last_403_at, first_403_at, updated_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(credential_name) DO UPDATE SET
                        egress_ip = excluded.egress_ip,
                        egress_country = excluded.egress_country,
@@ -2296,13 +2312,15 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                        last_403_category = excluded.last_403_category,
                        last_403_reason = excluded.last_403_reason,
                        last_403_at = excluded.last_403_at,
+                       first_403_at = COALESCE(
+                           antigravity_account_health.first_403_at, excluded.first_403_at),
                        updated_at = excluded.updated_at""",
                 (
                     filename, values["egress_ip"], values["egress_country"],
                     values["binding_status"], values["eligibility_status"],
                     values["eligibility_reason"], values["eligibility_checked_at"],
                     values["last_403_category"], values["last_403_reason"],
-                    values["last_403_at"], now,
+                    values["last_403_at"], values.get("first_403_at"), now,
                 ),
             )
             await db.commit()
@@ -2480,7 +2498,7 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                        COALESCE(h.last_403_category, '') AS category,
                        h.last_403_at, COALESCE(h.egress_ip, '') AS egress_ip,
                        COALESCE(h.binding_status, '') AS binding_status,
-                       a.bound_proxy_node_id
+                       a.bound_proxy_node_id, h.first_403_at
                 FROM antigravity_credentials a
                 LEFT JOIN antigravity_account_health h ON h.credential_name = a.filename
                 WHERE a.disabled <> 0
@@ -2503,7 +2521,7 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
         items = []
         for (
             filename, email, codes, calls, created_at, updated_at,
-            category, last_403_at, egress_ip, binding_status, node_id,
+            category, last_403_at, egress_ip, binding_status, node_id, first_403_at,
         ) in rows:
             reservation = res.get(egress_ip or "")
             items.append(
@@ -2520,8 +2538,9 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                     "binding_status": binding_status or "",
                     # 隔离动作是否真的解绑了出口（无保留记录也算已释放）。
                     "binding_released": (binding_status or "") == "quarantined" and not node_id,
-                    # 停用时间优先取首次 403，回填改写 updated_at 后仍能看到真实停服时刻。
-                    "stopped_at": float(last_403_at or updated_at or 0),
+                    # 停用时间优先取首次 403；历史数据没有该字段时退回最近一次 403。
+                    "stopped_at": float(first_403_at or last_403_at or updated_at or 0),
+                    "first_403_at": float(first_403_at or 0),
                     "reservation": reservation,
                 }
             )
