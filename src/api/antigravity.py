@@ -68,6 +68,11 @@ from src.antigravity_failure_policy import (
     decide,
     decide_failure,
 )
+from src.antigravity_quarantine import (
+    quarantine_account,
+    should_disable_after_403,
+    should_release_after_403,
+)
 from src.model_fallback_trace import (
     REASON_CAPACITY_503,
     REASON_CAPACITY_WINDOW,
@@ -1771,6 +1776,24 @@ async def _stream_request_inner(
                                 credential_manager, current_file, forbidden,
                                 disable_account=classified_403.disable_account,
                             )
+                            # 所有会把账号移出轮转的 403 都隔离释放出口：
+                            # 没拿到 200 之前不再持有 IP。地区/绑定类 403 例外，
+                            # 它们的分支是换出口重试，释放只会制造漂移。
+                            _cat = classified_403.decision.category
+                            if should_release_after_403(_cat):
+                                try:
+                                    await quarantine_account(
+                                        current_file,
+                                        category=_cat,
+                                        disable=should_disable_after_403(
+                                            _cat, classified_403.disable_account
+                                        ),
+                                    )
+                                except Exception as exc:  # noqa: BLE001
+                                    log.warning(
+                                        f"[QUARANTINE] 403 release failed for {current_file}: "
+                                        f"{type(exc).__name__}: {exc}"
+                                    )
 
                         if status_code == 429:
                             # 归因带上该账号的恢复时刻，监控可直接显示「何时能再用」。

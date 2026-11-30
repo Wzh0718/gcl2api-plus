@@ -63,6 +63,57 @@ async def refresh_due_accounts(manager, policy, *, before_probe=None):
         except Exception as exc:
             log.warning(f"[HEALTH REFRESH] credential={name} failed: {type(exc).__name__}")
 
+    try:
+        await refresh_disabled_tokens(manager)
+    except Exception as exc:  # noqa: BLE001 - 刷新禁用号不得影响健康巡检
+        log.warning(f"[DISABLED REFRESH] skipped: {type(exc).__name__}")
+
+
+async def refresh_disabled_tokens(manager, *, limit: int = 200):
+    """Keep the refresh token of recoverable disabled accounts alive.
+
+    禁用号不参与业务轮转，所以 ``health_refresh_candidates`` 不会选中它们；
+    但 400/500 这类「禁用但账号本身正常」的号重新启用时需要一份新鲜 token。
+    这里只走 ``get_account_credentials`` 的同一条刷新路径（未到期则空转），
+    不发业务流量、不探测上游，避免给死号额外制造请求特征。
+
+    TOS/401 与已隔离的号由 ``disabled_token_refresh_candidates`` 排除：
+    它们的 refresh token 救不回来，每次尝试只会多一条被拒记录。
+    """
+    global _LAST_DISABLED_SCAN
+    from config import (
+        get_antigravity_disabled_token_refresh_enabled,
+        get_antigravity_disabled_token_refresh_interval,
+    )
+
+    if not await get_antigravity_disabled_token_refresh_enabled():
+        return {"enabled": False, "checked": 0, "failed": 0}
+    interval = await get_antigravity_disabled_token_refresh_interval()
+    now = time.monotonic()
+    if _LAST_DISABLED_SCAN and now - _LAST_DISABLED_SCAN < interval:
+        return {"enabled": True, "skipped": True, "checked": 0, "failed": 0}
+    _LAST_DISABLED_SCAN = now
+
+    backend = manager._storage_adapter._backend
+    names = await backend.disabled_token_refresh_candidates(limit)
+    checked = 0
+    failed = 0
+    for name in names:
+        try:
+            async with asyncio.timeout(90):
+                await manager.get_account_credentials(name, mode="antigravity")
+            checked += 1
+        except Exception as exc:  # noqa: BLE001 - 单号失败不影响其它号
+            failed += 1
+            log.warning(
+                f"[DISABLED REFRESH] credential={name} failed: {type(exc).__name__}"
+            )
+    if names:
+        log.info(
+            f"[DISABLED REFRESH] 禁用号 token 刷新：候选 {len(names)}，成功 {checked}，失败 {failed}"
+        )
+    return {"enabled": True, "checked": checked, "failed": failed, "candidates": len(names)}
+
 
 async def run_with_lease(client, key, owner, scan, *, heartbeat_seconds=10):
     async def heartbeat():

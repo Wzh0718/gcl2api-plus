@@ -123,6 +123,31 @@ async def handle_auto_ban(
         await credential_manager.set_cred_disabled(
             credential_name, True, mode=mode
         )
+        if mode == "antigravity" and status_code == 403:
+            # 面板测号 / 兜底分支也走隔离：任何会把账号移出轮转的 403 都
+            # 解绑出口并释放 IP（地区/绑定类除外，它们是换出口重试）。
+            try:
+                from src.antigravity_quarantine import (
+                    quarantine_account,
+                    should_disable_after_403,
+                    should_release_after_403,
+                )
+
+                health = await credential_manager.get_antigravity_account_health(
+                    credential_name
+                )
+                category = (health or {}).get("last_403_category") or "unknown_403"
+                if should_release_after_403(category):
+                    await quarantine_account(
+                        credential_name,
+                        category=category,
+                        disable=should_disable_after_403(category, True),
+                    )
+            except Exception as exc:  # noqa: BLE001 - 隔离失败不影响封禁结果
+                log.warning(
+                    f"[{mode.upper()} AUTO_BAN] quarantine failed for {credential_name}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
 
 
 async def handle_error_with_retry(
