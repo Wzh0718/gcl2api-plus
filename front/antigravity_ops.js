@@ -173,37 +173,6 @@ function renderQuarantine() {
         subtitle.textContent = '被 403 移出轮转的账号不参与轮转、不持有出口 IP；复检拿到 200 才会重新分配 IP 并回到 L0 养号';
     }
     renderQuarantineTable();
-    renderQuarantineAge(items);
-}
-
-const AGY_OPS_AGE_BUCKETS = [
-    ['0–6 小时', 0, 6 * 3600],
-    ['6–24 小时', 6 * 3600, 86400],
-    ['1–2 天', 86400, 2 * 86400],
-    ['3–7 天', 2 * 86400, 7 * 86400],
-    ['7 天以上', 7 * 86400, Infinity],
-];
-
-function renderQuarantineAge(items) {
-    const card = document.getElementById('quarantineAgeCard');
-    const host = document.getElementById('quarantineAgeBars');
-    if (!card || !host) return;
-    const known = items.filter((i) => i.first_403_at && i.created_at);
-    if (!known.length) { card.hidden = true; return; }
-    const counts = AGY_OPS_AGE_BUCKETS.map(() => 0);
-    known.forEach((i) => {
-        const age = i.first_403_at - i.created_at;
-        const idx = AGY_OPS_AGE_BUCKETS.findIndex(([, lo, hi]) => age >= lo && age < hi);
-        if (idx >= 0) counts[idx] += 1;
-    });
-    const max = Math.max(1, ...counts);
-    host.innerHTML = AGY_OPS_AGE_BUCKETS.map(([label], idx) => `
-        <div class="ops-age-row">
-            <span class="ops-age-label">${label}</span>
-            <span class="ops-age-track"><i style="width:${Math.round(counts[idx] / max * 100)}%"></i></span>
-            <span class="ops-age-count">${counts[idx]}</span>
-        </div>`).join('');
-    card.hidden = false;
 }
 
 function renderQuarantineTable() {

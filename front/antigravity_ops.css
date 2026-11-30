@@ -78,9 +78,3 @@
 .ops-timeline li.is-released .ops-timeline-dot { background: #b06000; box-shadow: 0 0 0 3px #fef7e0; }
 .ops-timeline li.is-imported .ops-timeline-dot, .ops-timeline li.is-warmup .ops-timeline-dot { background: #1e8e3e; box-shadow: 0 0 0 3px #e6f4ea; }
 .ops-timeline-time { display: block; font-size: 11px; color: #80868b; margin-bottom: 2px; }
-
-.ops-age-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 12px; color: #3c4043; }
-.ops-age-label { width: 86px; flex: none; color: #5f6368; }
-.ops-age-track { flex: 1; height: 12px; background: #f1f3f4; border-radius: 4px; overflow: hidden; }
-.ops-age-track i { display: block; height: 100%; background: #1a73e8; border-radius: 4px; }
-.ops-age-count { width: 28px; text-align: right; flex: none; }
