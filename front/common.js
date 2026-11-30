@@ -1780,6 +1780,21 @@ function formatWarmupDuration(seconds) {
     return `${Number(value.toFixed(3))} 秒`;
 }
 
+function formatWarmupDwell(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds) || 0));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    if (hours) return `${hours} 小时 ${minutes} 分`;
+    if (minutes) return `${minutes} 分`;
+    return `${total} 秒`;
+}
+
+function formatWarmupEta(epochSeconds) {
+    const d = new Date(Number(epochSeconds) * 1000);
+    const p = n => String(n).padStart(2, '0');
+    return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 function renderAntigravityWarmupAccounts() {
     const container = document.getElementById('antigravityWarmupAccounts');
     const summary = document.getElementById('antigravityWarmupSummary');
@@ -1810,10 +1825,18 @@ function renderAntigravityWarmupAccounts() {
             const elapsed = state.window_started_at
                 ? Math.max(Math.floor(Date.now() / 1000 - Number(state.window_started_at)), 0) : 0;
             const window = Number(config.window_seconds || 0);
+            // 养号已改为「驻留时长 × 本档成功」双门控，进度文案跟随后端返回的 stage。
+            const stage = state.stage || {};
+            const needSuccess = Number(stage.need_success || 20);
+            const needHours = Math.round(Number(stage.need_hours || 24));
+            const dwell = stage.dwell_seconds;
             const progress = level >= maxLevel ? '已达养号目标'
-                : `本档成功 ${Number(state.success_count || 0)} / ${Number(config.success_threshold || 10)} 次`;
+                : `本档成功 ${Number(state.success_count || 0)} / ${needSuccess}`;
             let observation = level >= maxLevel ? '达标后自动恢复普通调度'
-                : window > 0 ? `观察 ${formatWarmupDuration(Math.min(elapsed, window))} / ${formatWarmupDuration(window)}` : '无需观察等待';
+                : dwell == null ? `需坐满 ${needHours} 小时`
+                : `已驻留 ${formatWarmupDwell(dwell)} / ${needHours} 小时`;
+            const eta = level >= maxLevel ? ''
+                : stage.eta_full_at ? `预计 ${formatWarmupEta(stage.eta_full_at)} 满档` : '';
             if (state.status === 'paused') observation = '养号已暂停';
             if (state.status === 'account_forbidden') observation = '已永久退出养号';
             return `<tr>
@@ -1822,7 +1845,7 @@ function renderAntigravityWarmupAccounts() {
                     <span class="warmup-state ${state.status === 'warming' ? 'is-warming' : 'is-stopped'}">${ANTIGRAVITY_WARMUP_STATUS_LABELS[state.status]}</span></td>
                 <td data-label="当前限制">并发 ${Number(limits.account_concurrency || 1)}<small>间隔 ${formatWarmupDuration(limits.account_interval)}</small></td>
                 <td data-label="养号目标">并发 ${escapeHtml(String(targetConcurrency))}<small>间隔 ${formatWarmupDuration(targetInterval)}</small></td>
-                <td class="warmup-progress" data-label="进度">第 ${level + 1} / ${maxLevel + 1} 档<small>${progress}</small><small>${observation}</small></td>
+                <td class="warmup-progress" data-label="进度">第 ${level + 1} / ${maxLevel + 1} 档<small>${progress}</small><small>${observation}</small>${eta ? `<small>${eta}</small>` : ''}</td>
                 <td class="warmup-row-actions">
                     <button type="button" class="warmup-button" data-warmup-manage="${encodeURIComponent(filename)}" aria-label="管理 ${escapeHtml(name)} 的养号">管理</button>
                 </td>

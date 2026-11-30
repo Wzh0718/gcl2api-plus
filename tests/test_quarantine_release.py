@@ -19,9 +19,9 @@ class _FakeStorage:
     async def get_antigravity_account_health(self, name):
         return {"egress_ip": self.egress_ip}
 
-    async def invalidate_antigravity_proxy_binding(self, name, cooldown_seconds=0):
+    async def detach_antigravity_egress(self, name, cooldown_seconds=300):
         self.calls.append(("unbind", name, cooldown_seconds))
-        return self.unbound
+        return {"node_id": 1, "fixed_proxy_ip": "", "detached": self.unbound}
 
     async def reserve_antigravity_egress(self, name, ip, reason="account_deleted", *, expires_at=None):
         self.calls.append(("reserve", name, ip, reason, expires_at))

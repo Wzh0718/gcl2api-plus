@@ -2308,6 +2308,62 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
             await db.commit()
         return await self.get_antigravity_account_health(filename)
 
+    async def detach_antigravity_egress(
+        self, filename: str, cooldown_seconds: int = 300
+    ) -> Dict[str, Any]:
+        """Detach one account's exit, covering both group nodes and fixed IPs.
+
+        ``invalidate_antigravity_proxy_binding`` refuses when the account pins a
+        ``fixed_proxy_ip``; quarantined TOS accounts use exactly that mode, so
+        their node binding survived the first backfill. This clears the node,
+        the fixed IP and the observed egress in one transaction and cools the
+        released node briefly.
+        """
+        self._ensure_initialized()
+        filename = os.path.basename(filename)
+        now = time.time()
+        cooldown_until = now + max(int(cooldown_seconds), 0)
+        result: Dict[str, Any] = {"node_id": None, "fixed_proxy_ip": "", "detached": False}
+        async with sqlite_connect(self._db_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            async with db.execute(
+                """SELECT bound_proxy_node_id, fixed_proxy_ip FROM antigravity_credentials
+                   WHERE filename = ?""",
+                (filename,),
+            ) as cursor:
+                row = await cursor.fetchone()
+            if not row:
+                await db.rollback()
+                return result
+            node_id, fixed_ip = row[0], row[1] or ""
+            result["node_id"] = int(node_id) if node_id else None
+            result["fixed_proxy_ip"] = fixed_ip
+            if node_id:
+                await db.execute(
+                    """UPDATE proxy_group_nodes
+                       SET failure_count = failure_count + 1,
+                           cooldown_until = ?, updated_at = ?
+                       WHERE id = ?""",
+                    (cooldown_until, now, int(node_id)),
+                )
+            await db.execute(
+                """UPDATE antigravity_credentials
+                   SET bound_proxy_node_id = NULL, fixed_proxy_ip = NULL,
+                       proxy_bound_at = ?, updated_at = ?
+                   WHERE filename = ?""",
+                (now, now, filename),
+            )
+            await db.execute(
+                """UPDATE antigravity_account_health
+                   SET egress_ip = NULL, egress_country = NULL,
+                       binding_status = 'quarantined', updated_at = ?
+                   WHERE credential_name = ?""",
+                (now, filename),
+            )
+            await db.commit()
+        result["detached"] = bool(node_id or fixed_ip)
+        return result
+
     async def reserve_antigravity_egress(
         self,
         credential_name: str,
