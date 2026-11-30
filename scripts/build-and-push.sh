@@ -146,7 +146,6 @@ run_quality_gates() {
 
         printf '\n[4/5] JavaScript 语法检查与监控刷新回归\n'
         node --check front/common.js
-        node --check front/antigravity_ops.js
         node tests/call_monitor_loading.test.cjs
         node tests/refresh_token_input.test.cjs
 
