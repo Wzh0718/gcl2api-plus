@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS `antigravity_warmup_accounts` (
   `window_started_at` DOUBLE,
   `next_start_at` DOUBLE NOT NULL DEFAULT 0,
   `config_json` LONGTEXT NOT NULL DEFAULT ('{}'),
+  `stage_started_at` DOUBLE NOT NULL DEFAULT 0,
   `created_at` DOUBLE NOT NULL DEFAULT (UNIX_TIMESTAMP()),
   `updated_at` DOUBLE NOT NULL DEFAULT (UNIX_TIMESTAMP()),
   PRIMARY KEY (`credential_name`)
@@ -175,6 +176,7 @@ CREATE TABLE IF NOT EXISTS `antigravity_egress_reservations` (
   `egress_ip` VARCHAR(255) NOT NULL,
   `deleted_at` DOUBLE NOT NULL,
   `expires_at` DOUBLE NOT NULL,
+  `reason` VARCHAR(64) NOT NULL DEFAULT 'account_deleted',
   PRIMARY KEY (`credential_name`, `egress_ip`),
   KEY `idx_ag_egress_reservations_ip` (`egress_ip`, `expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;

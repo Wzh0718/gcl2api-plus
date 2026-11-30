@@ -160,6 +160,12 @@ class PSQLManager:
                 ("created_at", "DOUBLE PRECISION DEFAULT EXTRACT(EPOCH FROM NOW())"),
                 ("updated_at", "DOUBLE PRECISION DEFAULT EXTRACT(EPOCH FROM NOW())"),
             ],
+            "antigravity_warmup_accounts": [
+                ("stage_started_at", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
+            ],
+            "antigravity_egress_reservations": [
+                ("reason", "TEXT NOT NULL DEFAULT 'account_deleted'"),
+            ],
             "antigravity_credentials": [
                 ("disabled", "INTEGER DEFAULT 0"),
                 ("error_codes", "TEXT DEFAULT '[]'"),
