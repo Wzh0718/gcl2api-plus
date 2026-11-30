@@ -544,6 +544,20 @@ async def apply_action(
                     f"[ANTIGRAVITY FAILURE] disable failed for {credential_name}: "
                     f"{type(exc).__name__}: {exc}"
                 )
+        # 账号级封禁（TOS）额外做隔离：解绑出口、释放 IP。
+        # 其余分类（凭证失效等）只停用，保留绑定以便恢复后原样复用。
+        if disposition.kind == FailureKind.ACCOUNT_FORBIDDEN:
+            try:
+                from src.antigravity_quarantine import quarantine_account
+
+                await quarantine_account(
+                    credential_name, category=str(disposition.kind)
+                )
+            except Exception as exc:  # noqa: BLE001 - 隔离失败不得打断换号
+                log.warning(
+                    f"[ANTIGRAVITY FAILURE] quarantine failed for {credential_name}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
     return await apply_hold(credential_manager, credential_name, disposition)
 
 

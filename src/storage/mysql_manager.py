@@ -29,6 +29,7 @@ async def install_schema(conn):
             if version == 1:
                 # v1 库不会重跑主 DDL，新增的观测表在这里幂等补齐。
                 await cur.execute(_RELAY_FAILURES_DDL)
+                await cur.execute(_UPGRADE_COLUMNS_DDL)
                 await conn.commit()
                 return
             if version is not None:
@@ -60,6 +61,25 @@ CREATE TABLE IF NOT EXISTS antigravity_relay_failures (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin
 """
 
+
+
+# v1 老库缺的列：MySQL 不支持 ADD COLUMN IF NOT EXISTS，用 information_schema 判定。
+_UPGRADE_COLUMNS_DDL = """
+SET @ddl = (SELECT IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema = DATABASE() AND table_name = 'antigravity_warmup_accounts'
+     AND column_name = 'stage_started_at') = 0,
+  'ALTER TABLE antigravity_warmup_accounts ADD COLUMN stage_started_at DOUBLE NOT NULL DEFAULT 0',
+  'DO 0'));
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @ddl2 = (SELECT IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema = DATABASE() AND table_name = 'antigravity_egress_reservations'
+     AND column_name = 'reason') = 0,
+  'ALTER TABLE antigravity_egress_reservations ADD COLUMN reason VARCHAR(64) NOT NULL DEFAULT ''account_deleted''',
+  'DO 0'));
+PREPARE stmt2 FROM @ddl2; EXECUTE stmt2; DEALLOCATE PREPARE stmt2;
+"""
 
 class MySQLManager(SQLiteManager):
     main_mysql = True

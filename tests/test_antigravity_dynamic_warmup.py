@@ -20,6 +20,23 @@ TEST_CONFIG = {
 }
 
 
+def patch_ladder(monkeypatch, *, dwell_seconds: float = 10.0, need: int = 2):
+    """把全局阶梯压到测试尺度：每档驻留 dwell_seconds、本档成功 need 次。"""
+    import config
+
+    hours = [dwell_seconds / 3600.0] * 4
+    mins = [need] * 4
+
+    async def _hours():
+        return list(hours)
+
+    async def _mins():
+        return list(mins)
+
+    monkeypatch.setattr(config, "get_antigravity_warmup_stage_hours", _hours)
+    monkeypatch.setattr(config, "get_antigravity_warmup_min_success", _mins)
+
+
 async def make_manager(tmp_path, monkeypatch):
     monkeypatch.setenv("CREDENTIALS_DIR", str(tmp_path))
     manager = SQLiteManager()
@@ -126,6 +143,7 @@ async def test_interval_is_shared_across_releases(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_success_requires_count_and_observation_window(tmp_path, monkeypatch):
+    patch_ladder(monkeypatch, dwell_seconds=10.0, need=2)
     manager = await make_manager(tmp_path, monkeypatch)
     await manager.set_antigravity_warmup(["a.json"], "start", TEST_CONFIG)
 
@@ -144,6 +162,7 @@ async def test_success_requires_count_and_observation_window(tmp_path, monkeypat
 
 @pytest.mark.asyncio
 async def test_failures_demote_pause_and_permanently_exclude(tmp_path, monkeypatch):
+    patch_ladder(monkeypatch, dwell_seconds=10.0, need=2)
     manager = await make_manager(tmp_path, monkeypatch)
     await manager.set_antigravity_warmup(["a.json"], "start", TEST_CONFIG)
     first = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=100.0)
@@ -425,6 +444,7 @@ async def assert_automatic_completion(manager, name="a.json", ip_key="node:1"):
 
 @pytest.mark.asyncio
 async def test_final_level_automatically_completes_warmup(tmp_path, monkeypatch):
+    patch_ladder(monkeypatch, dwell_seconds=10.0, need=2)
     manager = await make_manager(tmp_path, monkeypatch)
     try:
         await assert_automatic_completion(manager)

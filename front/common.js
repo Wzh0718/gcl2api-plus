@@ -1780,6 +1780,35 @@ function formatWarmupDuration(seconds) {
     return `${Number(value.toFixed(3))} 秒`;
 }
 
+function warmupStageDwell(state) {
+    const stage = state.stage || {};
+    const dwell = stage.dwell_seconds;
+    const need = Number(stage.need_hours || 0);
+    if (stage.reached) return '已满档';
+    if (dwell == null) return '<small>—</small>';
+    const elapsed = formatWarmupDuration(dwell);
+    return need > 0 ? `${elapsed}<small> / ${need}h</small>` : elapsed;
+}
+
+function warmupStageEta(state) {
+    const stage = state.stage || {};
+    if (stage.reached) return '已完成';
+    if (!stage.eta_full_at) return '<small>—</small>';
+    const d = new Date(Number(stage.eta_full_at) * 1000);
+    const p = n => String(n).padStart(2, '0');
+    return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function warmupLast403(state) {
+    if (!state.last_403_at) return '<small>—</small>';
+    const d = new Date(Number(state.last_403_at) * 1000);
+    const p = n => String(n).padStart(2, '0');
+    const when = `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    const cat = state.last_403_category || '403';
+    const cls = cat === 'account_forbidden' ? 'is-stopped' : 'is-warming';
+    return `<span class="warmup-state ${cls}">${escapeHtml(cat)}</span><small>${when}</small>`;
+}
+
 function renderAntigravityWarmupAccounts() {
     const container = document.getElementById('antigravityWarmupAccounts');
     const summary = document.getElementById('antigravityWarmupSummary');
@@ -1795,7 +1824,7 @@ function renderAntigravityWarmupAccounts() {
         return;
     }
     container.innerHTML = `<table class="warmup-table">
-        <thead><tr><th scope="col">账号</th><th scope="col">当前限制</th><th scope="col">养号目标</th><th scope="col">进度</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">账号</th><th scope="col">当前限制</th><th scope="col">养号目标</th><th scope="col">进度</th><th scope="col">驻留</th><th scope="col">预计满档</th><th scope="col">最近 403</th><th scope="col">操作</th></tr></thead>
         <tbody>${visible.map(state => {
             const config = state.config || {};
             const limits = state.limits || {};
@@ -1823,6 +1852,9 @@ function renderAntigravityWarmupAccounts() {
                 <td data-label="当前限制">并发 ${Number(limits.account_concurrency || 1)}<small>间隔 ${formatWarmupDuration(limits.account_interval)}</small></td>
                 <td data-label="养号目标">并发 ${escapeHtml(String(targetConcurrency))}<small>间隔 ${formatWarmupDuration(targetInterval)}</small></td>
                 <td class="warmup-progress" data-label="进度">第 ${level + 1} / ${maxLevel + 1} 档<small>${progress}</small><small>${observation}</small></td>
+                <td data-label="驻留">${warmupStageDwell(state)}</td>
+                <td data-label="预计满档">${warmupStageEta(state)}</td>
+                <td data-label="最近 403">${warmupLast403(state)}</td>
                 <td class="warmup-row-actions">
                     <button type="button" class="warmup-button" data-warmup-manage="${encodeURIComponent(filename)}" aria-label="管理 ${escapeHtml(name)} 的养号">管理</button>
                 </td>
@@ -1844,6 +1876,7 @@ async function loadAntigravityWarmupOverview(showErrors = true) {
             accounts: data.accounts || {},
             ip_groups: data.ip_groups || {},
             defaults: data.defaults || {},
+            ladder: data.ladder || {},
             loaded: true,
         };
         if (errorMessage) errorMessage.hidden = true;

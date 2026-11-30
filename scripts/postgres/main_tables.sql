@@ -251,6 +251,7 @@ CREATE TABLE antigravity_warmup_accounts (
                 window_started_at DOUBLE PRECISION,
                 next_start_at DOUBLE PRECISION NOT NULL DEFAULT 0,
                 config_json TEXT NOT NULL DEFAULT '{}',
+                stage_started_at DOUBLE PRECISION NOT NULL DEFAULT 0,
                 created_at DOUBLE PRECISION NOT NULL DEFAULT (floor(extract(epoch FROM statement_timestamp()))),
                 updated_at DOUBLE PRECISION NOT NULL DEFAULT (floor(extract(epoch FROM statement_timestamp())))
             );
@@ -323,6 +324,7 @@ CREATE TABLE antigravity_egress_reservations (
                 egress_ip TEXT NOT NULL,
                 deleted_at DOUBLE PRECISION NOT NULL,
                 expires_at DOUBLE PRECISION NOT NULL,
+                reason TEXT NOT NULL DEFAULT 'account_deleted',
                 PRIMARY KEY (credential_name, egress_ip)
             );
 

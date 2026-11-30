@@ -109,6 +109,12 @@ class StorageBackend(Protocol):
     async def record_antigravity_relay_failure(self, credential_name: str, tag: str, reason: str = "", status_code: Optional[int] = None) -> None: ...
     async def list_antigravity_relay_failures(self, limit: int = 20, window_seconds: float = 86400) -> Dict[str, Any]: ...
     async def recover_expired_transient_holds(self) -> list[str]: ...
+    async def reserve_antigravity_egress(self, credential_name: str, egress_ip: str, reason: str = "account_deleted", *, expires_at: Optional[float] = None) -> float: ...
+    async def proxy_pool_overview(self) -> Dict[str, Any]: ...
+    async def list_quarantine_accounts(self, limit: int = 500) -> List[Dict[str, Any]]: ...
+    async def account_timeline(self, filename: str, limit: int = 50) -> List[Dict[str, Any]]: ...
+    async def list_disabled_tos_credentials(self, limit: int = 1000) -> List[Dict[str, Any]]: ...
+    async def disabled_token_refresh_candidates(self, limit: int = 200, *, exclude_quarantined: bool = True) -> List[str]: ...
     async def invalidate_antigravity_proxy_binding(self, filename: str, cooldown_seconds: int = 300, *, require_replacement: bool = False) -> bool: ...
     async def disable_orphan_proxy_nodes(self, group_id: int, keep_urls: set) -> int: ...
     async def rebind_expired_proxy_accounts(self, group_id: int, *, now: Optional[float] = None, live_urls: Optional[set] = None) -> Dict[str, Any]: ...
@@ -374,6 +380,39 @@ class StorageAdapter:
         return await self._backend.invalidate_antigravity_proxy_binding(
             filename, cooldown_seconds, require_replacement=require_replacement
         )
+
+    async def reserve_antigravity_egress(
+        self, credential_name: str, egress_ip: str, reason: str = "account_deleted",
+        *, expires_at: Optional[float] = None,
+    ) -> float:
+        self._ensure_initialized()
+        return await self._backend.reserve_antigravity_egress(
+            credential_name, egress_ip, reason, expires_at=expires_at
+        )
+
+    async def disabled_token_refresh_candidates(
+        self, limit: int = 200, *, exclude_quarantined: bool = True
+    ) -> List[str]:
+        self._ensure_initialized()
+        return await self._backend.disabled_token_refresh_candidates(
+            limit, exclude_quarantined=exclude_quarantined
+        )
+
+    async def list_disabled_tos_credentials(self, limit: int = 1000) -> List[Dict[str, Any]]:
+        self._ensure_initialized()
+        return await self._backend.list_disabled_tos_credentials(limit)
+
+    async def proxy_pool_overview(self) -> Dict[str, Any]:
+        self._ensure_initialized()
+        return await self._backend.proxy_pool_overview()
+
+    async def list_quarantine_accounts(self, limit: int = 500) -> List[Dict[str, Any]]:
+        self._ensure_initialized()
+        return await self._backend.list_quarantine_accounts(limit)
+
+    async def account_timeline(self, filename: str, limit: int = 50) -> List[Dict[str, Any]]:
+        self._ensure_initialized()
+        return await self._backend.account_timeline(filename, limit)
 
     # PX6 定时同步（src/px6_refresh.py）直接走适配器，必须在此转发，
     # 否则导入密钥后的首轮同步会因 AttributeError 返回 500。

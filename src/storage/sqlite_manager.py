@@ -502,10 +502,25 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                 window_started_at REAL,
                 next_start_at REAL NOT NULL DEFAULT 0,
                 config_json TEXT NOT NULL DEFAULT '{}',
+                stage_started_at REAL NOT NULL DEFAULT 0,
                 created_at REAL NOT NULL DEFAULT (unixepoch()),
                 updated_at REAL NOT NULL DEFAULT (unixepoch())
             )
         """)
+        # 按天推进的养号阶梯：每档需要「驻留时长 + 本档成功数」双条件。
+        async with db.execute("PRAGMA table_info(antigravity_warmup_accounts)") as cursor:
+            warmup_columns = {row[1] for row in await cursor.fetchall()}
+        if warmup_columns and "stage_started_at" not in warmup_columns:
+            await db.execute(
+                "ALTER TABLE antigravity_warmup_accounts "
+                "ADD COLUMN stage_started_at REAL NOT NULL DEFAULT 0"
+            )
+            await db.execute(
+                "UPDATE antigravity_warmup_accounts SET stage_started_at = ? "
+                "WHERE stage_started_at = 0",
+                (time.time(),),
+            )
+            log.info("Added stage_started_at to antigravity_warmup_accounts")
         await db.execute("""
             CREATE TABLE IF NOT EXISTS antigravity_warmup_ip_groups (
                 ip_key TEXT PRIMARY KEY,
@@ -608,11 +623,21 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                 egress_ip TEXT NOT NULL,
                 deleted_at REAL NOT NULL,
                 expires_at REAL NOT NULL,
+                reason TEXT NOT NULL DEFAULT 'account_deleted',
                 PRIMARY KEY (credential_name, egress_ip)
             )
         """)
         await db.execute("""CREATE INDEX IF NOT EXISTS idx_ag_egress_reservations_ip
                             ON antigravity_egress_reservations(egress_ip, expires_at)""")
+        # 保留期原因：区分「删号」与「TOS 隔离」。老库补列，默认按删号口径。
+        async with db.execute("PRAGMA table_info(antigravity_egress_reservations)") as cursor:
+            reservation_columns = {row[1] for row in await cursor.fetchall()}
+        if reservation_columns and "reason" not in reservation_columns:
+            await db.execute(
+                "ALTER TABLE antigravity_egress_reservations "
+                "ADD COLUMN reason TEXT NOT NULL DEFAULT 'account_deleted'"
+            )
+            log.info("Added reason column to antigravity_egress_reservations")
         # Legacy orphans have no reliable deletion timestamp. Start one bounded
         # hold at migration, then remove the orphan so restarts cannot renew it.
         migration_time = time.time()
@@ -2195,7 +2220,10 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
         if unknown:
             raise ValueError(f"Unsupported account health fields: {sorted(unknown)}")
         binding_status = updates.get("binding_status")
-        if binding_status not in {None, "unchecked", "healthy", "proxy_drift", "proxy_failed"}:
+        # quarantined：403 隔离后出口已释放，面板与候选查询据此区分「死号」。
+        if binding_status not in {
+            None, "unchecked", "healthy", "proxy_drift", "proxy_failed", "quarantined"
+        }:
             raise ValueError("Invalid binding_status")
         eligibility_status = updates.get("eligibility_status")
         if eligibility_status not in {
@@ -2269,6 +2297,307 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
             )
             await db.commit()
         return await self.get_antigravity_account_health(filename)
+
+    async def reserve_antigravity_egress(
+        self,
+        credential_name: str,
+        egress_ip: str,
+        reason: str = "account_deleted",
+        *,
+        expires_at: Optional[float] = None,
+    ) -> float:
+        """Reserve one exit IP so it is not reassigned before ``expires_at``.
+
+        ``expires_at = now`` keeps the audit row but frees the IP immediately;
+        that is the "direct release" path used for accounts whose TOS suspension
+        predates the quarantine feature.
+        """
+        self._ensure_initialized()
+        filename = os.path.basename(credential_name)
+        now = time.time()
+        deadline = now if expires_at is None else float(expires_at)
+        async with sqlite_connect(self._db_path) as db:
+            await db.execute(
+                """INSERT INTO antigravity_egress_reservations
+                       (credential_name, egress_ip, deleted_at, expires_at, reason)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(credential_name, egress_ip) DO UPDATE SET
+                       deleted_at = excluded.deleted_at,
+                       expires_at = excluded.expires_at,
+                       reason = excluded.reason""",
+                (filename, egress_ip, now, deadline, reason),
+            )
+            await db.commit()
+        return deadline
+
+    async def proxy_pool_overview(self) -> Dict[str, Any]:
+        """Nodes + their bound account + active egress reservations, in one read."""
+        self._ensure_initialized()
+        now = time.time()
+        async with sqlite_connect(self._db_path, single_select=True) as db:
+            async with db.execute("""
+                SELECT n.id, n.group_id, n.name, n.proxy_url, n.enabled,
+                       n.failure_count, n.cooldown_until, n.expires_at,
+                       c.filename, c.user_email
+                FROM proxy_group_nodes n
+                LEFT JOIN antigravity_credentials c ON c.bound_proxy_node_id = n.id
+                ORDER BY n.group_id, n.id
+            """) as cursor:
+                node_rows = await cursor.fetchall()
+            async with db.execute("""
+                SELECT credential_name, egress_ip, expires_at, reason
+                FROM antigravity_egress_reservations WHERE expires_at > ?
+            """, (now,)) as cursor:
+                reservation_rows = await cursor.fetchall()
+
+        reservations: Dict[str, Dict[str, Any]] = {}
+        for name, ip, expires_at, reason in reservation_rows:
+            reservations[ip] = {
+                "credential": name,
+                "expires_at": expires_at,
+                "reason": reason,
+            }
+
+        nodes: List[Dict[str, Any]] = []
+        for (
+            node_id, group_id, name, proxy_url, enabled,
+            failure_count, cooldown_until, expires_at, filename, email,
+        ) in node_rows:
+            host = ""
+            if proxy_url:
+                tail = proxy_url.rsplit("@", 1)[-1]
+                host = tail.split(":", 1)[0] if ":" in tail else tail
+            if expires_at is not None and float(expires_at) < now:
+                state = "expired"
+            elif float(cooldown_until or 0) > now:
+                state = "cooling"
+            elif filename:
+                state = "bound"
+            elif host and host in reservations:
+                state = "reserved"
+            else:
+                state = "free"
+            nodes.append(
+                {
+                    "id": node_id,
+                    "group_id": group_id,
+                    "name": name,
+                    "egress_ip": host,
+                    "enabled": bool(enabled),
+                    "failure_count": int(failure_count or 0),
+                    "cooldown_until": float(cooldown_until or 0),
+                    "expires_at": float(expires_at) if expires_at is not None else None,
+                    "credential": filename or "",
+                    "email": email or "",
+                    "state": state,
+                    "reservation": reservations.get(host),
+                }
+            )
+        return {
+            "now": now,
+            "nodes": nodes,
+            "reservations": reservations,
+            "counts": {
+                state: len([n for n in nodes if n["state"] == state])
+                for state in ("bound", "free", "expired", "cooling", "reserved")
+            },
+            "total": len(nodes),
+        }
+
+    async def list_quarantine_accounts(self, limit: int = 500) -> List[Dict[str, Any]]:
+        """Disabled accounts that were taken out by a 403, with their exit state."""
+        self._ensure_initialized()
+        async with sqlite_connect(self._db_path, single_select=True) as db:
+            async with db.execute("""
+                SELECT a.filename, a.user_email, a.error_codes, a.call_count,
+                       a.created_at, a.updated_at,
+                       COALESCE(h.last_403_category, '') AS category,
+                       h.last_403_at, COALESCE(h.egress_ip, '') AS egress_ip,
+                       COALESCE(h.binding_status, '') AS binding_status
+                FROM antigravity_credentials a
+                LEFT JOIN antigravity_account_health h ON h.credential_name = a.filename
+                WHERE a.disabled <> 0
+                  AND (
+                        COALESCE(h.last_403_category, '') <> ''
+                     OR COALESCE(a.error_codes, '') LIKE '%403%'
+                  )
+                ORDER BY COALESCE(h.last_403_at, a.updated_at) DESC
+                LIMIT ?
+            """, (int(limit),)) as cursor:
+                rows = await cursor.fetchall()
+            async with db.execute("""
+                SELECT egress_ip, expires_at, reason FROM antigravity_egress_reservations
+            """) as cursor:
+                res_rows = await cursor.fetchall()
+        res = {
+            ip: {"expires_at": float(exp or 0), "reason": reason}
+            for ip, exp, reason in res_rows
+        }
+        items = []
+        for (
+            filename, email, codes, calls, created_at, updated_at,
+            category, last_403_at, egress_ip, binding_status,
+        ) in rows:
+            reservation = res.get(egress_ip or "")
+            items.append(
+                {
+                    "credential": filename,
+                    "email": email or "",
+                    "error_codes": codes or "",
+                    "call_count": int(calls or 0),
+                    "created_at": float(created_at or 0),
+                    "disabled_at": float(updated_at or 0),
+                    "category": category,
+                    "last_403_at": float(last_403_at or 0),
+                    "egress_ip": egress_ip or "",
+                    "binding_status": binding_status or "",
+                    "reservation": reservation,
+                }
+            )
+        return items
+
+    async def account_timeline(self, filename: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """Merge the durable timestamps we have for one account into event rows."""
+        self._ensure_initialized()
+        filename = os.path.basename(filename)
+        events: List[Dict[str, Any]] = []
+        async with sqlite_connect(self._db_path, single_select=True) as db:
+            async with db.execute("""
+                SELECT a.created_at, a.updated_at, a.disabled, a.error_codes, a.call_count,
+                       COALESCE(h.last_403_category, ''), h.last_403_at,
+                       COALESCE(h.egress_ip, ''), COALESCE(h.binding_status, ''),
+                       w.status, w.level, w.created_at
+                FROM antigravity_credentials a
+                LEFT JOIN antigravity_account_health h ON h.credential_name = a.filename
+                LEFT JOIN antigravity_warmup_accounts w ON w.credential_name = a.filename
+                WHERE a.filename = ?
+            """, (filename,)) as cursor:
+                row = await cursor.fetchone()
+            async with db.execute("""
+                SELECT min(created_at), max(created_at), count(*)
+                FROM call_records WHERE credential_name = ?
+            """, (filename,)) as cursor:
+                calls = await cursor.fetchone()
+            async with db.execute("""
+                SELECT deleted_at, expires_at, reason FROM antigravity_egress_reservations
+                WHERE credential_name = ? ORDER BY deleted_at DESC LIMIT 3
+            """, (filename,)) as cursor:
+                reservations = await cursor.fetchall()
+        if not row:
+            return events
+        (
+            created_at, updated_at, disabled, codes, call_count,
+            category, last_403_at, egress_ip, binding_status,
+            warmup_status, warmup_level, warmup_created_at,
+        ) = row
+        if created_at:
+            events.append({"at": float(created_at), "kind": "imported", "title": "导入账号"})
+        if warmup_created_at:
+            events.append(
+                {
+                    "at": float(warmup_created_at),
+                    "kind": "warmup",
+                    "title": f"进入养号（{warmup_status or '-'} L{warmup_level or 0}）",
+                }
+            )
+        if calls and calls[0]:
+            events.append(
+                {
+                    "at": float(calls[0]),
+                    "kind": "first_call",
+                    "title": "首次调用",
+                    "detail": f"累计 {int(calls[2] or 0)} 次",
+                }
+            )
+        if last_403_at:
+            events.append(
+                {
+                    "at": float(last_403_at),
+                    "kind": "403",
+                    "title": f"403 · {category or 'unknown'}",
+                    "detail": egress_ip or "",
+                }
+            )
+        for deleted_at, expires_at, reason in reservations:
+            events.append(
+                {
+                    "at": float(deleted_at or 0),
+                    "kind": "released",
+                    "title": f"释放出口（{(reason or 'unknown')}）",
+                    "detail": f"保留至 {time.strftime('%m-%d %H:%M', time.localtime(float(expires_at or 0)))}"
+                    if expires_at
+                    else "",
+                }
+            )
+        if disabled:
+            events.append(
+                {
+                    "at": float(updated_at or 0),
+                    "kind": "disabled",
+                    "title": f"停用（{binding_status or 'binding unknown'}）",
+                    "detail": codes or "",
+                }
+            )
+        events.sort(key=lambda e: e["at"])
+        return events[-limit:]
+
+    async def list_disabled_tos_credentials(
+        self, limit: int = 1000
+    ) -> List[Dict[str, Any]]:
+        """Disabled accounts whose deny is account-level (TOS), for quarantine backfill."""
+        self._ensure_initialized()
+        async with sqlite_connect(self._db_path, single_select=True) as db:
+            async with db.execute("""
+                SELECT a.filename,
+                       COALESCE(h.egress_ip, '') AS egress_ip,
+                       COALESCE(h.last_403_category, '') AS category
+                FROM antigravity_credentials a
+                LEFT JOIN antigravity_account_health h ON h.credential_name = a.filename
+                WHERE a.disabled <> 0
+                  AND (
+                        COALESCE(h.last_403_category, '') = 'account_forbidden'
+                     OR COALESCE(a.error_codes, '') LIKE '%403%'
+                  )
+                ORDER BY a.updated_at ASC, a.filename
+                LIMIT ?
+            """, (int(limit),)) as cursor:
+                rows = await cursor.fetchall()
+        return [
+            {"filename": row[0], "egress_ip": row[1], "category": row[2]}
+            for row in rows
+        ]
+
+    async def disabled_token_refresh_candidates(
+        self, limit: int = 200, *, exclude_quarantined: bool = True
+    ) -> List[str]:
+        """Disabled accounts that are still worth refreshing a token for.
+
+        Only recoverable disable reasons qualify: TOS/401 (account-level denial)
+        and quarantined rows are excluded — their refresh token cannot recover
+        the account, and each attempt would just add another rejected request.
+        """
+        self._ensure_initialized()
+        quarantine_clause = (
+            "AND COALESCE(h.binding_status, '') <> 'quarantined'"
+            if exclude_quarantined
+            else ""
+        )
+        async with sqlite_connect(self._db_path, single_select=True) as db:
+            async with db.execute(f"""
+                SELECT a.filename FROM antigravity_credentials a
+                LEFT JOIN antigravity_account_health h ON h.credential_name = a.filename
+                WHERE a.disabled <> 0
+                  AND COALESCE(h.last_403_category, '') NOT IN
+                      ('account_forbidden', 'validation_required', 'auth_invalid')
+                  AND COALESCE(a.error_codes, '') NOT LIKE '%403%'
+                  AND COALESCE(a.error_codes, '') NOT LIKE '%401%'
+                  AND NOT EXISTS (SELECT 1 FROM antigravity_warmup_accounts w
+                      WHERE w.credential_name = a.filename
+                        AND w.status IN ('paused', 'account_forbidden'))
+                  {quarantine_clause}
+                ORDER BY a.updated_at ASC, a.filename LIMIT ?
+            """, (int(limit),)) as cursor:
+                return [row[0] for row in await cursor.fetchall()]
 
     async def invalidate_antigravity_proxy_binding(
         self, filename: str, cooldown_seconds: int = 300, *, require_replacement: bool = False
