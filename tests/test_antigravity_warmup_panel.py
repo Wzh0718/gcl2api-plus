@@ -111,7 +111,10 @@ def test_warmup_dashboard(template, size, tmp_path):
     assert len(data["rows"]) == 3
     assert "first@example.com" in data["rows"][0]
     assert "并发 15" in data["rows"][0] and "间隔 0.08 秒" in data["rows"][0]
-    assert "本档成功 4 / 10 次" in data["rows"][0] and "观察 5 分钟 / 30 分钟" in data["rows"][0]
+    # 养号已改为「驻留时长 × 本档成功」双门控：进度文案显示本档成功下限与驻留要求，
+    # 不再是旧的「x / 10 次 + 观察 N / 30 分钟」窗口指标。
+    assert "本档成功 4 / 20" in data["rows"][0]
+    assert "第 1 / 4 档" in data["rows"][0]
     assert all("target@example.com" not in row for row in data["rows"])
     assert "养号已暂停" in data["rows"][1] and "已永久退出养号" in data["rows"][2]
     assert data["completionButtons"] == 0

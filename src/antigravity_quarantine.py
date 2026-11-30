@@ -153,11 +153,15 @@ async def release_egress(
     result["retention_seconds"] = retention_seconds
 
     try:
-        result["unbound"] = bool(
-            await storage.invalidate_antigravity_proxy_binding(
-                filename, cooldown_seconds=QUARANTINE_NODE_COOLDOWN_SECONDS
-            )
+        # 统一解绑：既覆盖 group 节点，也覆盖 fixed_proxy_ip 直连模式
+        # （后者 invalidate_antigravity_proxy_binding 会直接拒绝）。
+        detached = await storage.detach_antigravity_egress(
+            filename, cooldown_seconds=QUARANTINE_NODE_COOLDOWN_SECONDS
         )
+        result["unbound"] = bool(detached.get("detached"))
+        if detached.get("fixed_proxy_ip"):
+            egress_ip = egress_ip or detached["fixed_proxy_ip"]
+            result["egress_ip"] = egress_ip
     except Exception as exc:  # noqa: BLE001 - 解绑失败不影响停用
         log.warning(f"[QUARANTINE] unbind failed for {filename}: {exc}")
 
