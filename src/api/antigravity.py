@@ -1205,6 +1205,36 @@ async def _switch_credential_for_retry(
     return False, next_cred_task
 
 
+async def _resolve_credential_project(
+    credential_name: str,
+    credential_data: Dict[str, Any],
+    *,
+    tag: str = "ANTIGRAVITY",
+) -> str:
+    """确保凭证有可用 project_id；缺失时按 loadCodeAssist → onboardUser 补齐。
+
+    project_id 是 OAuth 授权时写进凭证的静态字段，运行时不刷新。过去缺失就直接
+    放弃该账号（面板显示「备选账号 未发送」），现在先尝试补齐一次，补不上再放弃。
+    """
+    from src.antigravity_project_backfill import resolve_project_id
+
+    existing = str(credential_data.get("project_id") or "").strip()
+    if existing and str(credential_data.get("project_source") or "") != "default":
+        return existing
+
+    try:
+        project_id = await resolve_project_id(credential_name, credential_data)
+    except Exception as exc:  # noqa: BLE001 - 补齐是尽力而为，不影响主流程
+        log.warning(
+            f"[{tag}] 补齐 project_id 异常: {credential_name}, "
+            f"{type(exc).__name__}: {exc}"
+        )
+        return ""
+    if project_id:
+        log.info(f"[{tag}] 已为 {credential_name} 补齐 project_id: {project_id}")
+    return project_id or ""
+
+
 async def _text_credential_is_available(credential_name: str, model_name: str) -> bool:
     """复查预选凭证：等待节奏/并发槽位后，可能已被其它请求标记冷却。"""
     from src.storage_adapter import get_storage_adapter
@@ -1427,7 +1457,7 @@ async def _stream_request_inner(
             current_file, credential_data.pop("_image_lease_id", None)
         )
     access_token = credential_data.get("access_token") or credential_data.get("token")
-    project_id = credential_data.get("project_id", "")
+    project_id = str(credential_data.get("project_id") or "").strip()
     proxy_url = get_effective_proxy_url(credential_data)
 
     if not access_token:
@@ -1441,6 +1471,22 @@ async def _stream_request_inner(
             media_type="application/json"
         )
         return
+
+    if not project_id:
+        project_id = await _resolve_credential_project(
+            current_file, credential_data, tag="ANTIGRAVITY STREAM"
+        )
+        if not project_id:
+            log.error(
+                f"[ANTIGRAVITY STREAM] 凭证缺少 project_id 且自动补齐失败: {current_file}"
+            )
+            await _alert_all_accounts_unavailable_if_needed(model_name, {current_file})
+            yield Response(
+                content=json.dumps({"error": "凭证缺少 project_id，且自动补齐失败"}),
+                status_code=500,
+                media_type="application/json",
+            )
+            return
 
     # 2. 构建URL和请求头
     antigravity_url = (await get_antigravity_api_url()).rstrip("/")
@@ -1555,9 +1601,22 @@ async def _stream_request_inner(
                 await lease_tracker.release()
             return None
         new_access_token = new_data.get("access_token") or new_data.get("token")
-        new_project_id = new_data.get("project_id", "")
+        new_project_id = str(new_data.get("project_id") or "").strip()
         if not new_access_token:
+            if lease_tracker is not None:
+                await lease_tracker.release()
             return None
+        if not new_project_id:
+            new_project_id = await _resolve_credential_project(
+                new_file, new_data, tag="ANTIGRAVITY STREAM"
+            )
+            if not new_project_id:
+                log.warning(
+                    f"[ANTIGRAVITY STREAM] 换号目标缺少 project_id 且补齐失败: {new_file}"
+                )
+                if lease_tracker is not None:
+                    await lease_tracker.release()
+                return None
         new_payload, new_request_id = await wrap_cli_request(
             inner_request,
             model_name,
@@ -1579,11 +1638,29 @@ async def _stream_request_inner(
         nonlocal current_file, credential_data, access_token, project_id, auth_headers, final_payload, proxy_url, request_id
         new_file, new_data = cred_result
         if new_file in rate_limited_credentials and not image_request:
+            log.warning(
+                f"[ANTIGRAVITY STREAM] 备选账号已被本请求标记限流，跳过: {new_file}"
+            )
             return False
         new_access_token = new_data.get("access_token") or new_data.get("token")
-        new_project_id = new_data.get("project_id", "")
-        if not new_access_token or not new_project_id:
+        if not new_access_token:
+            log.warning(
+                f"[ANTIGRAVITY STREAM] 备选账号没有 access_token，无法发送: {new_file}"
+            )
             return False
+        new_project_id = str(new_data.get("project_id") or "").strip()
+        if not new_project_id:
+            # project_id 缺失不等于账号不可用：先按 loadCodeAssist → onboardUser
+            # 补齐（与面板「检验」同一条链路），补上就继续发，补不上才算不可发送。
+            new_project_id = await _resolve_credential_project(
+                new_file, new_data, tag="ANTIGRAVITY STREAM"
+            )
+            if not new_project_id:
+                log.warning(
+                    f"[ANTIGRAVITY STREAM] 备选账号缺少 project_id 且补齐失败，"
+                    f"未发送: {new_file}"
+                )
+                return False
         if rebuild_payload:
             new_payload, new_request_id = await wrap_cli_request(
                 inner_request,
@@ -2439,7 +2516,12 @@ async def _non_stream_image_request_inner(
         access_token = credential_data.get("access_token") or credential_data.get(
             "token"
         )
-        project_id = credential_data.get("project_id", "")
+        project_id = str(credential_data.get("project_id") or "").strip()
+        if access_token and not project_id:
+            # 图片账号同样依赖 project_id：先补齐，补不上再换号。
+            project_id = await _resolve_credential_project(
+                current_file, credential_data, tag="ANTIGRAVITY IMAGE"
+            )
         if not access_token or not project_id:
             await lease_tracker.release()
             await record_api_call_error(
@@ -2845,7 +2927,7 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
     current_file, credential_data = cred_result
     access_token = credential_data.get("access_token") or credential_data.get("token")
     proxy_url = get_effective_proxy_url(credential_data)
-    project_id = credential_data.get("project_id", "")
+    project_id = str(credential_data.get("project_id") or "").strip()
 
     if not access_token:
         log.error(f"[ANTIGRAVITY] No access token in credential: {current_file}")
@@ -2857,6 +2939,21 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
             status_code=500,
             media_type="application/json"
         )
+
+    if not project_id:
+        project_id = await _resolve_credential_project(
+            current_file, credential_data, tag="ANTIGRAVITY"
+        )
+        if not project_id:
+            log.error(
+                f"[ANTIGRAVITY] 凭证缺少 project_id 且自动补齐失败: {current_file}"
+            )
+            await _alert_all_accounts_unavailable_if_needed(model_name, {current_file})
+            return Response(
+                content=json.dumps({"error": "凭证缺少 project_id，且自动补齐失败"}),
+                status_code=500,
+                media_type="application/json",
+            )
 
     # 2. 构建URL和请求头
     antigravity_url = await get_antigravity_api_url()
@@ -2949,9 +3046,18 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
         if new_file in rate_limited_credentials:
             return None
         new_access_token = new_data.get("access_token") or new_data.get("token")
-        new_project_id = new_data.get("project_id", "")
+        new_project_id = str(new_data.get("project_id") or "").strip()
         if not new_access_token:
             return None
+        if not new_project_id:
+            new_project_id = await _resolve_credential_project(
+                new_file, new_data, tag="ANTIGRAVITY"
+            )
+            if not new_project_id:
+                log.warning(
+                    f"[ANTIGRAVITY] 换号目标缺少 project_id 且补齐失败: {new_file}"
+                )
+                return None
         new_payload, new_request_id = await wrap_cli_request(
             inner_request,
             model_name,
@@ -2973,11 +3079,27 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
         nonlocal current_file, credential_data, access_token, project_id, auth_headers, final_payload, proxy_url, request_id
         new_file, new_data = cred_result
         if new_file in rate_limited_credentials:
+            log.warning(
+                f"[ANTIGRAVITY] 备选账号已被本请求标记限流，跳过: {new_file}"
+            )
             return False
         new_access_token = new_data.get("access_token") or new_data.get("token")
-        new_project_id = new_data.get("project_id", "")
-        if not new_access_token or not new_project_id:
+        if not new_access_token:
+            log.warning(
+                f"[ANTIGRAVITY] 备选账号没有 access_token，无法发送: {new_file}"
+            )
             return False
+        new_project_id = str(new_data.get("project_id") or "").strip()
+        if not new_project_id:
+            # 与流式路径一致：project_id 缺失先补齐，补不上才判为不可发送。
+            new_project_id = await _resolve_credential_project(
+                new_file, new_data, tag="ANTIGRAVITY"
+            )
+            if not new_project_id:
+                log.warning(
+                    f"[ANTIGRAVITY] 备选账号缺少 project_id 且补齐失败，未发送: {new_file}"
+                )
+                return False
         if rebuild_payload:
             new_payload, new_request_id = await wrap_cli_request(
                 inner_request,
