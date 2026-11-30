@@ -1450,6 +1450,19 @@ async def get_antigravity_warmup_min_success() -> list[int]:
     return [int(v) for v in _parse_number_list(raw, default=[20.0, 40.0, 80.0, 160.0], minimum=1.0)]
 
 
+async def get_antigravity_warmup_exclude_l0() -> bool:
+    """L0（刚进养号、未坐满第一档）的账号是否排除出业务轮转。
+
+    默认关闭。开启后 L0 账号只承接养号探针，不再接真实流量——否则「24h 一档」
+    的门槛只控制升档，不控制被使用，新号导入当天就会跑满业务量。排除后若无号
+    可用，选号路径会回退为不排除，避免把池子判空。
+    """
+    env_value = os.getenv("ANTIGRAVITY_WARMUP_EXCLUDE_L0")
+    if env_value is not None:
+        return env_value.lower() in ("true", "1", "yes", "on")
+    return bool(await get_config_value("antigravity_warmup_exclude_l0", False))
+
+
 def _parse_number_list(raw, *, default, minimum):
     if isinstance(raw, (list, tuple)):
         items = list(raw)

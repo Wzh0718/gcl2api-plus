@@ -269,7 +269,7 @@ async def test_stream_retry_rebuilds_envelope_for_new_credential(monkeypatch):
 
     assert len(upstream_bodies) == 2
     first, second = upstream_bodies
-    assert second["request"]["sessionId"] != first["request"]["sessionId"]
+    assert second["request"]["session_id"] != first["request"]["session_id"]
     assert second["requestId"] != first["requestId"]
     for key in ("cascade_id", "request_id", "trajectory_id"):
         assert second["request"]["labels"][key] != first["request"]["labels"][key]
@@ -641,7 +641,7 @@ async def test_non_stream_retry_rebuilds_envelope_for_new_credential(monkeypatch
     assert response.status_code == 200
     assert len(upstream_bodies) == 2
     first, second = upstream_bodies
-    assert second["request"]["sessionId"] != first["request"]["sessionId"]
+    assert second["request"]["session_id"] != first["request"]["session_id"]
     assert second["requestId"] != first["requestId"]
     for key in ("cascade_id", "request_id", "trajectory_id"):
         assert second["request"]["labels"][key] != first["request"]["labels"][key]
