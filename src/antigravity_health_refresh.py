@@ -20,6 +20,7 @@ from log import log
 _TASK = None
 _WAKE = None
 _LAST_SCAN = 0.0
+_LAST_DISABLED_SCAN = 0.0
 _POLL_SECONDS = 10
 _LEASE_SECONDS = 30
 _RENEW = """
