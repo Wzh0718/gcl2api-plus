@@ -1801,12 +1801,42 @@ function renderAntigravityWarmupAccounts() {
     if (!container || !summary) return;
     const accounts = Object.values(AppState.antigravityWarmup.accounts);
     const count = status => accounts.filter(state => state.status === status).length;
-    summary.innerHTML = `<strong>养号中 ${count('warming')} 个</strong><span>已暂停 ${count('paused')} 个</span><span>已完成 ${count('active')} 个</span><span>已退出 ${count('account_forbidden')} 个</span>`;
-    const order = { warming: 0, paused: 1, account_forbidden: 2 };
-    const visible = accounts.filter(state => Object.hasOwn(order, state.status))
-        .sort((a, b) => order[a.status] - order[b.status]);
+    // 汇总行即筛选项：点哪一项就只看这一类，再点一次回到「养号中」。
+    const filter = AppState.antigravityWarmup.filter || 'warming';
+    // 养号中的排序权重；「全部」只统计有养号状态的账号，不是整池账号数。
+    const order = { warming: 0, paused: 1, active: 2, account_forbidden: 3 };
+    const tracked = accounts.filter(state => Object.hasOwn(order, state.status));
+    const chips = [
+        ['warming', '养号中'],
+        ['paused', '已暂停'],
+        ['active', '已完成'],
+        ['account_forbidden', '已退出'],
+        ['all', '全部'],
+    ];
+    summary.innerHTML = chips.map(([key, label]) => {
+        const value = key === 'all' ? tracked.length : count(key);
+        const active = key === filter ? ' is-active' : '';
+        return `<button type="button" class="warmup-chip${active}" data-warmup-filter="${key}" `
+            + `aria-pressed="${key === filter}">${label} <b>${value}</b> 个</button>`;
+    }).join('');
+    summary.querySelectorAll('[data-warmup-filter]').forEach(button => {
+        button.addEventListener('click', () => {
+            const next = button.dataset.warmupFilter;
+            AppState.antigravityWarmup.filter = next === 'warming' ? 'warming' : next;
+            renderAntigravityWarmupAccounts();
+        });
+    });
+
+    // 养号中优先，其次暂停、已完成、已退出；同状态按文件名稳定排序。
+    const visible = accounts
+        .filter(state => {
+            if (filter === 'all') return Object.hasOwn(order, state.status);
+            return state.status === filter;
+        })
+        .sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9)
+            || String(a.credential_name).localeCompare(String(b.credential_name)));
     if (!visible.length) {
-        container.innerHTML = '<p class="warmup-empty">暂无正在养号的账号。</p>';
+        container.innerHTML = `<p class="warmup-empty">${filter === 'warming' ? '暂无正在养号的账号。' : '该类账号暂无记录。'}</p>`;
         return;
     }
     container.innerHTML = `<table class="warmup-table">
@@ -1867,6 +1897,9 @@ async function loadAntigravityWarmupOverview(showErrors = true) {
             accounts: data.accounts || {},
             ip_groups: data.ip_groups || {},
             defaults: data.defaults || {},
+            ladder: data.ladder || {},
+            // 刷新时保留用户选中的筛选项，避免每次都回到「养号中」。
+            filter: AppState.antigravityWarmup.filter || 'warming',
             loaded: true,
         };
         if (errorMessage) errorMessage.hidden = true;
