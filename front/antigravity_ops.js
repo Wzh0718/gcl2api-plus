@@ -148,13 +148,17 @@ const AGY_OPS_CATEGORY_LABEL = {
     geo_blocked: ['地区拒绝', 'n'],
 };
 
+function heldOf(item, now) {
+    return Boolean(item.reservation && item.reservation.expires_at > now);
+}
+
 function renderQuarantine() {
     const data = AgyOps.quarantine;
     if (!data) return;
     const items = data.items || [];
     const now = Date.now() / 1000;
-    const released = items.filter((i) => i.reservation && i.reservation.expires_at <= now).length;
     const held = items.filter((i) => i.reservation && i.reservation.expires_at > now).length;
+    const released = items.filter((i) => i.binding_released && !heldOf(i, now)).length;
     const tiles = document.getElementById('quarantineTiles');
     if (tiles) {
         tiles.innerHTML = [
@@ -194,14 +198,15 @@ function renderQuarantineTable() {
         const [label, cls] = AGY_OPS_CATEGORY_LABEL[key] || [key, 'n'];
         const r = i.reservation;
         let ipState = '<span class="ops-pill n">无记录</span>';
-        if (r) {
-            ipState = r.expires_at <= now
-                ? '<span class="ops-pill n">已释放</span>'
-                : `<span class="ops-pill y">保留至 ${agyOpsTime(r.expires_at)}</span>`;
+        if (r && r.expires_at > now) {
+            ipState = `<span class="ops-pill y">保留至 ${agyOpsTime(r.expires_at)}</span>`;
+        } else if (i.binding_released) {
+            ipState = '<span class="ops-pill n">已释放</span>';
         }
-        const disabledAt = i.disabled_at ? agyOpsTime(i.disabled_at) : '—';
-        const lifetime = i.created_at && i.disabled_at
-            ? agyOpsDuration(i.disabled_at - i.created_at) : '—';
+        const stoppedAt = i.stopped_at || i.disabled_at;
+        const disabledAt = stoppedAt ? agyOpsTime(stoppedAt) : '—';
+        const lifetime = i.created_at && stoppedAt
+            ? agyOpsDuration(stoppedAt - i.created_at) : '—';
         return `<tr>
             <td>${i.email ? `<div class="mail">${agyOpsEsc(i.email)}</div>` : ''}<div class="file">${agyOpsEsc(i.credential)}</div></td>
             <td><span class="ops-pill ${cls}">${agyOpsEsc(label)}</span></td>

@@ -2479,7 +2479,8 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                        a.created_at, a.updated_at,
                        COALESCE(h.last_403_category, '') AS category,
                        h.last_403_at, COALESCE(h.egress_ip, '') AS egress_ip,
-                       COALESCE(h.binding_status, '') AS binding_status
+                       COALESCE(h.binding_status, '') AS binding_status,
+                       a.bound_proxy_node_id
                 FROM antigravity_credentials a
                 LEFT JOIN antigravity_account_health h ON h.credential_name = a.filename
                 WHERE a.disabled <> 0
@@ -2502,7 +2503,7 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
         items = []
         for (
             filename, email, codes, calls, created_at, updated_at,
-            category, last_403_at, egress_ip, binding_status,
+            category, last_403_at, egress_ip, binding_status, node_id,
         ) in rows:
             reservation = res.get(egress_ip or "")
             items.append(
@@ -2517,6 +2518,10 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                     "last_403_at": float(last_403_at or 0),
                     "egress_ip": egress_ip or "",
                     "binding_status": binding_status or "",
+                    # 隔离动作是否真的解绑了出口（无保留记录也算已释放）。
+                    "binding_released": (binding_status or "") == "quarantined" and not node_id,
+                    # 停用时间优先取首次 403，回填改写 updated_at 后仍能看到真实停服时刻。
+                    "stopped_at": float(last_403_at or updated_at or 0),
                     "reservation": reservation,
                 }
             )
