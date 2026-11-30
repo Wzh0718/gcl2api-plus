@@ -350,6 +350,8 @@ app.include_router(antigravity_anthropic_router, prefix="", tags=["Antigravity A
 
 # Panel路由 - 包含认证、凭证管理和控制面板功能
 app.include_router(panel_router, prefix="", tags=["Panel Interface"])
+from src.panel.antigravity_ops import router as antigravity_ops_router
+app.include_router(antigravity_ops_router, prefix="", tags=["Antigravity Ops"])
 
 # Vertex AI 路由 - Gemini 原生格式
 app.include_router(vertex_gemini_router, prefix="", tags=["Vertex Gemini API"])

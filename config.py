@@ -1398,6 +1398,86 @@ async def get_antigravity_egress_ip_check_url() -> str:
     ).strip()
 
 
+async def get_antigravity_quarantine_retention_seconds() -> int:
+    """TOS 隔离号释放的出口 IP 保留多久（秒）。0 表示直接释放、可立即复用。"""
+    env_value = os.getenv("ANTIGRAVITY_QUARANTINE_RETENTION_SECONDS")
+    if env_value is not None:
+        try:
+            return max(int(env_value), 0)
+        except ValueError:
+            pass
+    try:
+        return max(int(await get_config_value("antigravity_quarantine_retention_seconds", 7 * 86400)), 0)
+    except (TypeError, ValueError):
+        return 7 * 86400
+
+
+async def get_antigravity_quarantine_first_release_direct() -> bool:
+    """一次性口径：是否把「第一次 TOS 隔离」按直接释放处理。
+
+    2026-11-30 起默认关闭：存量那批已由回填脚本直放，之后新发生的 TOS 一律走
+    保留期（``antigravity_quarantine_retention_seconds``）。
+    """
+    env_value = os.getenv("ANTIGRAVITY_QUARANTINE_FIRST_RELEASE_DIRECT")
+    if env_value is not None:
+        return env_value.lower() in ("true", "1", "yes", "on")
+    return bool(await get_config_value("antigravity_quarantine_first_release_direct", False))
+
+
+async def get_antigravity_disabled_token_refresh_enabled() -> bool:
+    """禁用但可恢复（非 TOS/非 403）的账号是否继续刷新 token。"""
+    env_value = os.getenv("ANTIGRAVITY_DISABLED_TOKEN_REFRESH_ENABLED")
+    if env_value is not None:
+        return env_value.lower() in ("true", "1", "yes", "on")
+    return bool(await get_config_value("antigravity_disabled_token_refresh_enabled", True))
+
+
+async def get_antigravity_warmup_stage_hours() -> list[float]:
+    """养号每档驻留小时数；默认 4 档各 24h，满档约 4 天。"""
+    raw = await get_config_value(
+        "antigravity_warmup_stage_hours", "24,24,24,24",
+        env_var="ANTIGRAVITY_WARMUP_STAGE_HOURS",
+    )
+    return _parse_number_list(raw, default=[24.0, 24.0, 24.0, 24.0], minimum=0.0)
+
+
+async def get_antigravity_warmup_min_success() -> list[int]:
+    """养号每档的本档成功下限；与 stage_hours 一一对应。"""
+    raw = await get_config_value(
+        "antigravity_warmup_min_success", "20,40,80,160",
+        env_var="ANTIGRAVITY_WARMUP_MIN_SUCCESS",
+    )
+    return [int(v) for v in _parse_number_list(raw, default=[20.0, 40.0, 80.0, 160.0], minimum=1.0)]
+
+
+def _parse_number_list(raw, *, default, minimum):
+    if isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        items = str(raw or "").replace("，", ",").split(",")
+    values = []
+    for item in items:
+        try:
+            values.append(max(float(item), minimum))
+        except (TypeError, ValueError):
+            continue
+    return values or list(default)
+
+
+async def get_antigravity_disabled_token_refresh_interval() -> int:
+    """禁用号 token 刷新轮询间隔（秒），默认 6 小时。"""
+    env_value = os.getenv("ANTIGRAVITY_DISABLED_TOKEN_REFRESH_INTERVAL")
+    if env_value is not None:
+        try:
+            return max(int(env_value), 300)
+        except ValueError:
+            pass
+    try:
+        return max(int(await get_config_value("antigravity_disabled_token_refresh_interval", 21600)), 300)
+    except (TypeError, ValueError):
+        return 21600
+
+
 async def get_antigravity_403_recheck_enabled() -> bool:
     """Return whether 403-banned antigravity accounts are periodically rechecked."""
     env_value = os.getenv("ANTIGRAVITY_403_RECHECK_ENABLED")

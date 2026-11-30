@@ -61,7 +61,7 @@ class AntigravityWarmupStore:
         async with sqlite_connect(self._db_path, single_select=True) as db:
             async with db.execute(
                 """SELECT status, level, success_count, window_started_at,
-                          next_start_at, config_json
+                          next_start_at, config_json, stage_started_at
                    FROM antigravity_warmup_accounts WHERE credential_name = ?""",
                 (filename,),
             ) as cursor:
@@ -82,6 +82,7 @@ class AntigravityWarmupStore:
             "success_count": row[2],
             "window_started_at": row[3],
             "next_start_at": row[4],
+            "stage_started_at": row[6] if len(row) > 6 else 0,
             "config": config,
             "limits": warmup_limits(config, row[1]),
             "selectable": warmup_selectable(row[0]),
@@ -140,6 +141,8 @@ class AntigravityWarmupStore:
                     level = 0
                     success_count = 0
                     window_started_at = now
+                    # 只有 start/restart 重置本档起点；resume/complete 等沿用原值。
+                    stage_started_at = 0.0
                     effective_config = previous_config
                     if action in {"start", "restart"}:
                         status = "warming"
@@ -195,13 +198,17 @@ class AntigravityWarmupStore:
                     await db.execute(
                         """INSERT INTO antigravity_warmup_accounts (
                                credential_name, status, level, success_count,
-                               window_started_at, config_json, updated_at
-                           ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                               window_started_at, stage_started_at, config_json, updated_at
+                           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                            ON CONFLICT(credential_name) DO UPDATE SET
                                status = excluded.status,
                                level = excluded.level,
                                success_count = excluded.success_count,
                                window_started_at = excluded.window_started_at,
+                               stage_started_at = CASE
+                                   WHEN excluded.stage_started_at > 0
+                                   THEN excluded.stage_started_at
+                                   ELSE antigravity_warmup_accounts.stage_started_at END,
                                config_json = excluded.config_json,
                                updated_at = excluded.updated_at""",
                         (
@@ -210,6 +217,7 @@ class AntigravityWarmupStore:
                             level,
                             success_count,
                             window_started_at,
+                            now if action in {"start", "restart"} else 0.0,
                             json.dumps(effective_config),
                             now,
                         ),
@@ -397,9 +405,20 @@ class AntigravityWarmupStore:
                 )
 
                 async def advance(table: str, key: str, value: str, config_json: str) -> bool:
+                    """成功一次后的升档判定：驻留时长 × 本档成功数，两条同时满足。
+
+                    旧实现只看「30 分钟窗口内成功 10 次」，30 分钟就能从 L0 跳到满档，
+                    等于没有养号。这里改成按天推进：每档必须坐满 ``stage_hours`` 且
+                    累计 ``min_success`` 次成功才升一档，满档默认 4 天。
+                    """
+                    has_stage = table.endswith("warmup_accounts")
+                    columns = (
+                        "level, success_count, window_started_at, stage_started_at"
+                        if has_stage
+                        else "level, success_count, window_started_at"
+                    )
                     async with db.execute(
-                        f"""SELECT level, success_count, window_started_at
-                            FROM {table} WHERE {key} = ?""",
+                        f"SELECT {columns} FROM {table} WHERE {key} = ?",
                         (value,),
                     ) as cursor:
                         row = await cursor.fetchone()
@@ -408,22 +427,47 @@ class AntigravityWarmupStore:
                     count = int(row[1]) + 1
                     level = int(row[0])
                     window_started = min(float(row[2] or now), now)
-                    if (
-                        count >= limits["success_threshold"]
-                        and now - window_started >= limits["window_seconds"]
-                    ):
+                    stage_started = (
+                        min(float(row[3] or now), now) if has_stage else now
+                    )
+                    stage_hours, min_success = await _stage_targets(
+                        level, limits["max_level"]
+                    )
+                    dwell_ok = now - stage_started >= stage_hours * 3600
+                    quota_ok = count >= min_success
+                    if dwell_ok and quota_ok:
                         level = min(level + 1, limits["max_level"])
                         count = 0
                         window_started = now
-                    await db.execute(
-                        f"""UPDATE {table}
-                            SET level = ?, success_count = ?, window_started_at = ?, updated_at = ?
-                            WHERE {key} = ?""",
-                        (level, count, window_started, now, value),
-                    )
+                        stage_started = now
+                    if has_stage:
+                        await db.execute(
+                            f"""UPDATE {table}
+                                SET level = ?, success_count = ?, window_started_at = ?,
+                                    stage_started_at = ?, updated_at = ?
+                                WHERE {key} = ?""",
+                            (level, count, window_started, stage_started, now, value),
+                        )
+                    else:
+                        await db.execute(
+                            f"""UPDATE {table}
+                                SET level = ?, success_count = ?, window_started_at = ?, updated_at = ?
+                                WHERE {key} = ?""",
+                            (level, count, window_started, now, value),
+                        )
                     return level >= limits["max_level"]
 
                 async def demote(table: str, key: str, value: str) -> None:
+                    if table.endswith("warmup_accounts"):
+                        await db.execute(
+                            f"""UPDATE {table}
+                                SET level = MAX(level - 1, 0), success_count = 0,
+                                    window_started_at = ?, stage_started_at = ?,
+                                    next_start_at = MAX(next_start_at, ?), updated_at = ?
+                                WHERE {key} = ?""",
+                            (now, now, now + 60, now, value),
+                        )
+                        return
                     await db.execute(
                         f"""UPDATE {table}
                             SET level = MAX(level - 1, 0), success_count = 0,
@@ -513,7 +557,9 @@ class AntigravityWarmupStore:
                           COALESCE(w.level, 0), COALESCE(w.success_count, 0),
                           w.window_started_at, COALESCE(w.next_start_at, 0),
                           COALESCE(w.config_json, '{}'), c.proxy_mode,
-                          c.bound_proxy_node_id, h.egress_ip, c.proxy_url, c.user_email
+                          c.bound_proxy_node_id, h.egress_ip, c.proxy_url, c.user_email,
+                          COALESCE(w.stage_started_at, 0), c.created_at,
+                          h.last_403_at, COALESCE(h.last_403_category, '')
                    FROM antigravity_credentials c
                    LEFT JOIN antigravity_warmup_accounts w
                      ON w.credential_name = c.filename
@@ -544,6 +590,10 @@ class AntigravityWarmupStore:
                     "limits": warmup_limits(config, row[2]),
                     "selectable": warmup_selectable(row[1]),
                     "ip_key": ip_key,
+                    "stage_started_at": row[12],
+                    "created_at": row[13],
+                    "last_403_at": row[14],
+                    "last_403_category": row[15],
                 }
 
             async with db.execute(
@@ -600,3 +650,28 @@ class AntigravityWarmupStore:
                 raise
         groups = (await self.list_antigravity_warmup())["ip_groups"]
         return groups[ip_key]
+
+
+async def _stage_targets(level: int, max_level: int) -> tuple[float, int]:
+    """Return (dwell_hours, min_success) for one ladder step.
+
+    取值来自全局配置 ``antigravity_warmup_stage_hours`` / ``..._min_success``；
+    列表比档位短时，用最后一档兜底，保证升到 max_level 不会卡住。
+    """
+    from config import (  # 局部导入：避免存储层 import 时拉起配置初始化
+        get_antigravity_warmup_min_success,
+        get_antigravity_warmup_stage_hours,
+    )
+
+    try:
+        hours = await get_antigravity_warmup_stage_hours()
+        mins = await get_antigravity_warmup_min_success()
+    except Exception:  # noqa: BLE001 - 读不到配置时退回默认阶梯
+        hours = [24.0, 24.0, 24.0, 24.0]
+        mins = [20, 40, 80, 160]
+    if not isinstance(hours, (list, tuple)):
+        hours = [24.0, 24.0, 24.0, 24.0]
+    idx = min(max(level, 0), max(len(hours) - 1, 0))
+    hour_value = float(hours[idx]) if hours else 24.0
+    min_value = int(mins[min(idx, len(mins) - 1)]) if mins else 20
+    return hour_value, min_value

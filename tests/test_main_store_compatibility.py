@@ -155,8 +155,15 @@ def test_compose_storage_selection_respects_service_environment(monkeypatch):
 
 @pytest.mark.parametrize("backend", ["postgresql", "mysql"])
 async def test_warmup_completion_and_legacy_restart(backend, tmp_path, monkeypatch):
-    from tests.test_antigravity_dynamic_warmup import assert_automatic_completion
+    from tests.test_antigravity_dynamic_warmup import (
+        assert_automatic_completion,
+        patch_ladder,
+    )
     from src.storage.sqlite_pragmas import connect
+
+    # 养号已改为「驻留时长 × 本档成功」双门控，这里把阶梯压到测试尺度，
+    # 断言仍然验证「满档后自动 active + 重启后 legacy 号自动收敛」。
+    patch_ladder(monkeypatch, dwell_seconds=10.0, need=2)
 
     setting = "MAIN_MYSQL_DSN" if backend == "mysql" else "MAIN_POSTGRES_DSN"
     dsn = os.getenv("TEST_" + setting)
