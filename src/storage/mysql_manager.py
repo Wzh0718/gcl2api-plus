@@ -79,6 +79,13 @@ SET @ddl2 = (SELECT IF(
   'ALTER TABLE antigravity_egress_reservations ADD COLUMN reason VARCHAR(64) NOT NULL DEFAULT ''account_deleted''',
   'DO 0'));
 PREPARE stmt2 FROM @ddl2; EXECUTE stmt2; DEALLOCATE PREPARE stmt2;
+SET @ddl3 = (SELECT IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema = DATABASE() AND table_name = 'antigravity_account_health'
+     AND column_name = 'first_403_at') = 0,
+  'ALTER TABLE antigravity_account_health ADD COLUMN first_403_at DOUBLE NULL',
+  'DO 0'));
+PREPARE stmt3 FROM @ddl3; EXECUTE stmt3; DEALLOCATE PREPARE stmt3;
 """
 
 class MySQLManager(SQLiteManager):

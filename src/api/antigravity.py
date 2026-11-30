@@ -1039,6 +1039,9 @@ async def _handle_antigravity_403(
         "last_403_reason": (error_text or "")[:1000],
         "last_403_at": timestamp,
     }
+    # 首次 403 单独留档：last_403_at 会被后续健康检查覆盖。
+    if not (health or {}).get("first_403_at"):
+        updates["first_403_at"] = timestamp
     if decision.category == "geo_blocked":
         updates["eligibility_status"] = "geo_blocked"
         updates["eligibility_reason"] = (error_text or "")[:1000]
