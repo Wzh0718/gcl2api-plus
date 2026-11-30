@@ -511,16 +511,22 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
         async with db.execute("PRAGMA table_info(antigravity_warmup_accounts)") as cursor:
             warmup_columns = {row[1] for row in await cursor.fetchall()}
         if warmup_columns and "stage_started_at" not in warmup_columns:
-            await db.execute(
-                "ALTER TABLE antigravity_warmup_accounts "
-                "ADD COLUMN stage_started_at REAL NOT NULL DEFAULT 0"
-            )
+            # 两个实例同时升级同一库时，先通过 PRAGMA 的一方会先 ADD COLUMN，
+            # 后到者拿到 duplicate column；这是幂等语义，不是错误。
+            try:
+                await db.execute(
+                    "ALTER TABLE antigravity_warmup_accounts "
+                    "ADD COLUMN stage_started_at REAL NOT NULL DEFAULT 0"
+                )
+                log.info("Added stage_started_at to antigravity_warmup_accounts")
+            except Exception as exc:  # noqa: BLE001
+                if "duplicate column" not in str(exc).lower():
+                    raise
             await db.execute(
                 "UPDATE antigravity_warmup_accounts SET stage_started_at = ? "
                 "WHERE stage_started_at = 0",
                 (time.time(),),
             )
-            log.info("Added stage_started_at to antigravity_warmup_accounts")
         await db.execute("""
             CREATE TABLE IF NOT EXISTS antigravity_warmup_ip_groups (
                 ip_key TEXT PRIMARY KEY,
@@ -633,11 +639,15 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
         async with db.execute("PRAGMA table_info(antigravity_egress_reservations)") as cursor:
             reservation_columns = {row[1] for row in await cursor.fetchall()}
         if reservation_columns and "reason" not in reservation_columns:
-            await db.execute(
-                "ALTER TABLE antigravity_egress_reservations "
-                "ADD COLUMN reason TEXT NOT NULL DEFAULT 'account_deleted'"
-            )
-            log.info("Added reason column to antigravity_egress_reservations")
+            try:
+                await db.execute(
+                    "ALTER TABLE antigravity_egress_reservations "
+                    "ADD COLUMN reason TEXT NOT NULL DEFAULT 'account_deleted'"
+                )
+                log.info("Added reason column to antigravity_egress_reservations")
+            except Exception as exc:  # noqa: BLE001 - 并发升级下的幂等语义
+                if "duplicate column" not in str(exc).lower():
+                    raise
         # Legacy orphans have no reliable deletion timestamp. Start one bounded
         # hold at migration, then remove the orphan so restarts cannot renew it.
         migration_time = time.time()
