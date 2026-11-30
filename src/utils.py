@@ -53,9 +53,13 @@ def antigravity_channel() -> str:
 
 # 官方 CLI 实读值：version 来自 `agy --version`（1.5.20），构建号来自二进制内
 # `10xxxxxxxx` 常量（1031873201）。CLI 与 hub 的版本/构建号是两套序列，不能混用。
-ANTIGRAVITY_CLI_VERSION = os.getenv("ANTIGRAVITY_CLI_VERSION", "1.5.20")
-ANTIGRAVITY_CLI_BUILD = os.getenv("ANTIGRAVITY_CLI_BUILD", "1031873201")
-ANTIGRAVITY_CLI_AUTH_METHOD = os.getenv("ANTIGRAVITY_CLI_AUTH_METHOD", "consumer")
+#
+# 变量名刻意避开 ANTIGRAVITY_CLI_VERSION：那是历史「已退役 CLI 轨迹」的部署变量，
+# 生产容器里仍是 1.2.7，复用会让 UA 声明一个不存在的组合（version 1.2.7 配
+# cl 1031873201）。版本必须与构建号成对核验，不允许随手改。
+ANTIGRAVITY_CLI_VERSION = os.getenv("ANTIGRAVITY_AGY_CLI_VERSION", "1.5.20")
+ANTIGRAVITY_CLI_BUILD = os.getenv("ANTIGRAVITY_AGY_CLI_BUILD", "1031873201")
+ANTIGRAVITY_CLI_AUTH_METHOD = os.getenv("ANTIGRAVITY_AGY_CLI_AUTH_METHOD", "consumer")
 
 # 平台字段的部署级默认值。变量名沿用历史命名（容器里已注入），语义是
 # "UA 的 os_type/arch 兜底"。
