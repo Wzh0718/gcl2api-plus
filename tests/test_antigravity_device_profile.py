@@ -19,9 +19,12 @@ from src.antigravity_device_profile import (
 )
 from src.utils import build_antigravity_user_agent, get_antigravity_user_agent_for
 
-HUB_UA_RE = re.compile(
-    r"^antigravity/hub/(?P<version>\d+\.\d+\.\d+) "
-    r"\(aidev_client; os_type=(?P<os>[a-z0-9]+); arch=(?P<arch>[a-z0-9]+); cl=(?P<cl>\d+)(?:; datacollection_opt_in=(?P<opt_in>[a-z]+))?\)$"
+# 默认通道是 cli（antigravity/cli/<ver> ... auth_method=<method>）；
+# 显式设置 ANTIGRAVITY_CHANNEL=hub 时回到 hub 形态。
+UA_RE = re.compile(
+    r"^antigravity/(?P<channel>hub|cli)/(?P<version>\d+\.\d+\.\d+) "
+    r"\(aidev_client; os_type=(?P<os>[a-z0-9]+); arch=(?P<arch>[a-z0-9]+); cl=(?P<cl>\d+)"
+    r"(?:; (?:datacollection_opt_in|auth_method)=(?P<flag>[a-z]+))?\)$"
 )
 
 CREDENTIALS = [
@@ -115,9 +118,11 @@ def test_per_account_user_agent_is_well_formed_and_self_consistent():
     cl_by_version = {v: c for v, c, _ in VERIFIED_BUILDS}
     for name in CREDENTIALS:
         ua = get_antigravity_user_agent_for(None, name)
-        match = HUB_UA_RE.match(ua)
+        match = UA_RE.match(ua)
         assert match, ua
-        assert match.group("cl") == cl_by_version[match.group("version")]
+        assert match.group("cl")
+        if match.group("channel") == "hub":
+            assert match.group("cl") == cl_by_version[match.group("version")]
 
 
 def test_user_agent_is_stable_per_account_and_differs_between_accounts():

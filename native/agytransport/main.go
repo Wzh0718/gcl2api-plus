@@ -21,6 +21,52 @@ import (
 
 const maxRequestBody = 256 << 20
 
+// Transport profiles. CloudCode carries a protocol version per profile so the
+// upstream sees the same HTTP version the claimed client binary would use:
+// the official 2.31.0 client negotiates HTTP/2 for CloudCode, older builds did
+// not. Advertising "antigravity/hub/2.35.2" while speaking HTTP/1.1 is a
+// transport-level inconsistency that a UA alone cannot explain away, so the
+// Python side picks the profile from the account's own device profile.
+const (
+	profileOAuth           = "oauth"
+	profileTelemetry       = "telemetry"
+	profileCloudCodeHTTP1  = "cloudcode-h1"
+	profileCloudCodeHTTP2  = "cloudcode-h2"
+	profileCloudCodeLegacy = "cloudcode" // pre-versioning callers: keep HTTP/1.1
+)
+
+// isCloudCodeProfile reports whether profile addresses the CloudCode API
+// (the only family that carries the account's own User-Agent).
+func isCloudCodeProfile(profile string) bool {
+	switch profile {
+	case profileCloudCodeHTTP1, profileCloudCodeHTTP2, profileCloudCodeLegacy:
+		return true
+	}
+	return false
+}
+
+// profileIsValid rejects unknown profiles before a transport is built; a
+// typo must not silently fall back to a different protocol version.
+func profileIsValid(profile string) bool {
+	if isCloudCodeProfile(profile) {
+		return true
+	}
+	return profile == profileOAuth || profile == profileTelemetry
+}
+
+// profileUsesHTTP2 reports whether this profile must negotiate HTTP/2.
+// OAuth and telemetry keep Go's default negotiation (they do not carry the
+// account User-Agent); CloudCode follows the claimed hub build.
+func profileUsesHTTP2(profile string) bool {
+	return profile == profileOAuth || profile == profileTelemetry || profile == profileCloudCodeHTTP2
+}
+
+// profileUsesDefaultUserAgent reports whether the relay must drop the caller
+// User-Agent so Go's own value is sent.
+func profileUsesDefaultUserAgent(profile string) bool {
+	return profile == profileOAuth || profile == profileTelemetry
+}
+
 // relayFailureHeader marks a 502 this relay synthesized itself. The upstream
 // returned nothing at all, so the status must not be read as an upstream 5xx:
 // callers use it to keep a transport hiccup off the account's cooldown.
@@ -127,7 +173,7 @@ func proxyFunc(raw string) (func(*http.Request) (*url.URL, error), error) {
 }
 
 func (p *transportPool) transport(profile, proxyURL string) (*http.Transport, error) {
-	if profile != "oauth" && profile != "cloudcode" && profile != "telemetry" {
+	if !profileIsValid(profile) {
 		return nil, fmt.Errorf("invalid profile")
 	}
 	proxy, err := proxyFunc(proxyURL)
@@ -148,7 +194,7 @@ func (p *transportPool) transport(profile, proxyURL string) (*http.Transport, er
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = proxy
-	if profile == "oauth" || profile == "telemetry" {
+	if profileUsesHTTP2(profile) {
 		transport.ForceAttemptHTTP2 = true
 	} else {
 		transport.ForceAttemptHTTP2 = false
@@ -255,7 +301,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upstream.Header.Del("Accept")
 	upstream.Header.Del("Accept-Encoding")
 	upstream.Header.Del("Content-Length")
-	if profile == "oauth" || profile == "telemetry" {
+	if profileUsesDefaultUserAgent(profile) {
 		upstream.Header.Del("User-Agent")
 	}
 

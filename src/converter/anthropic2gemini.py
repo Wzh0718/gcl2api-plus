@@ -484,7 +484,7 @@ def convert_messages_to_contents(
                         )
                 elif item_type == "tool_use":
                     encoded_id = item.get("id") or ""
-                    original_id, _ = decode_tool_id_and_signature(encoded_id)
+                    original_id, signature = decode_tool_id_and_signature(encoded_id)
 
                     fc_part: Dict[str, Any] = {
                         "functionCall": {
@@ -494,7 +494,12 @@ def convert_messages_to_contents(
                         }
                     }
 
-                    fc_part["thoughtSignature"] = SKIP_THOUGHT_SIGNATURE_VALIDATOR
+                    # 客户端回传的真实签名优先；实测原样回传返回 200，签名并不绑定
+                    # 内容。只有客户端没带签名时才退回 skip marker。
+                    fc_part["thoughtSignature"] = (
+                        signature if isinstance(signature, str) and signature.strip()
+                        else SKIP_THOUGHT_SIGNATURE_VALIDATOR
+                    )
 
                     parts.append(fc_part)
                 elif item_type == "tool_result":
