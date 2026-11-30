@@ -55,6 +55,15 @@
 
 更新生产环境时，默认不创建备份（包括数据库、数据表和配置文件），也不为镜像打回滚标签。只有用户明确要求时，才执行其指定的备份或打标签操作。
 
+**具体禁止的动作**（2026-11-30 违反过一次，已清理）：
+
+- 禁止 `cp docker-compose.yml docker-compose.yml.before-<sha>` 之类的前置副本；
+  改镜像直接用脚本原地改写 Compose，失败时按错误信息修正，不留副本。
+- 禁止 `docker tag` 给旧镜像打 `rollback-*` / `prev-*` 标签。
+- 禁止在更新前 `mysqldump` / `pg_dump` / 复制 `credentials.db`。
+- 更新失败需要回退时，改回原镜像 SHA 重跑同一条 `docker compose up -d --no-deps gcli2api` 即可，
+  镜像本身仍在 GHCR，不需要本地留档。
+
 ## 测试
 
 ```bash
