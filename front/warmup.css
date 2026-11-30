@@ -75,3 +75,23 @@
 @media (max-width: 380px) {
     .warmup-config-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* 汇总行即筛选项：可点击切换，选中态用品牌色描边。 */
+.warmup-chip {
+    border: 1px solid transparent;
+    background: none;
+    border-radius: 6px;
+    padding: 3px 9px;
+    font: inherit;
+    color: var(--ui-muted, #5f6b7d);
+    cursor: pointer;
+    line-height: 1.6;
+}
+.warmup-chip b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.warmup-chip:hover { background: var(--ui-surface-alt, #f1f3f4); }
+.warmup-chip.is-active {
+    border-color: var(--ui-accent, #2764ce);
+    color: var(--ui-accent, #2764ce);
+    background: var(--ui-accent-weak, #e8f0fe);
+}
+.warmup-chip:focus-visible { outline: 2px solid var(--ui-accent, #2764ce); outline-offset: 1px; }
