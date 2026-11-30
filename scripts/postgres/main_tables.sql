@@ -105,6 +105,7 @@ CREATE TABLE antigravity_account_health (
                 last_403_category TEXT,
                 last_403_reason TEXT,
                 last_403_at DOUBLE PRECISION,
+                first_403_at DOUBLE PRECISION,
                 updated_at DOUBLE PRECISION NOT NULL DEFAULT (floor(extract(epoch FROM statement_timestamp())))
             );
 

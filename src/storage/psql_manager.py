@@ -160,6 +160,9 @@ class PSQLManager:
                 ("created_at", "DOUBLE PRECISION DEFAULT EXTRACT(EPOCH FROM NOW())"),
                 ("updated_at", "DOUBLE PRECISION DEFAULT EXTRACT(EPOCH FROM NOW())"),
             ],
+            "antigravity_account_health": [
+                ("first_403_at", "DOUBLE PRECISION"),
+            ],
             "antigravity_warmup_accounts": [
                 ("stage_started_at", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
             ],

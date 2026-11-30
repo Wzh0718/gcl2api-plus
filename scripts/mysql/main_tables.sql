@@ -167,6 +167,7 @@ CREATE TABLE IF NOT EXISTS `antigravity_account_health` (
   `last_403_category` LONGTEXT,
   `last_403_reason` LONGTEXT,
   `last_403_at` DOUBLE,
+  `first_403_at` DOUBLE,
   `updated_at` DOUBLE NOT NULL DEFAULT (UNIX_TIMESTAMP()),
   PRIMARY KEY (`credential_name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;

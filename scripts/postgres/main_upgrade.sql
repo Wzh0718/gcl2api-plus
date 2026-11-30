@@ -26,3 +26,12 @@ BEGIN
             ADD COLUMN IF NOT EXISTS reason TEXT NOT NULL DEFAULT 'account_deleted';
     END IF;
 END $$;
+
+-- 首次 403 时刻：last_403_at 会被健康检查覆盖，单独留档。
+DO $$
+BEGIN
+    IF to_regclass('antigravity_account_health') IS NOT NULL THEN
+        ALTER TABLE antigravity_account_health
+            ADD COLUMN IF NOT EXISTS first_403_at DOUBLE PRECISION;
+    END IF;
+END $$;
