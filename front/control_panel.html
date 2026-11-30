@@ -1667,8 +1667,8 @@
     <link rel="stylesheet" href="./front/config_tabs.css?v=relay-observability-20261128">
     <link rel="stylesheet" href="./front/network_policy.css?v=20261113">
     <link rel="stylesheet" href="./front/account_usage.css?v=account-usage-dialog">
-    <link rel="stylesheet" href="./front/warmup.css?v=warmup-dashboard">
-    <link rel="stylesheet" href="./front/antigravity_ops.css?v=agy-ops-20261130">
+    <link rel="stylesheet" href="./front/warmup.css?v=warmup-banage-20261130i">
+    <link rel="stylesheet" href="./front/antigravity_ops.css?v=agy-ops-20261130b">
     <link rel="stylesheet" href="./front/api_keys.css?v=20261127-4">
     <link rel="stylesheet" href="./front/header.css?v=update-dot-20261127">
     <link rel="stylesheet" href="./front/studio.css?v=20261127-buttons">
@@ -2510,11 +2510,6 @@
                         <span id="quarantineCount" class="ops-hint"></span>
                     </div>
                     <div id="quarantineTable" class="ops-table-wrap"><div class="ops-empty">正在加载…</div></div>
-                    <div class="ops-card" id="quarantineAgeCard" hidden>
-                        <h3>养号后多久封号</h3>
-                        <div id="quarantineAgeBars"></div>
-                        <div class="ops-note">口径：账号导入时间 → 首次 403 时刻；历史数据缺该字段时不计入。</div>
-                    </div>
                     <div class="ops-card">
                         <h3>隔离规则</h3>
                         <div class="ops-kv"><span>触发</span><span>账号级 403（TOS / VALIDATION_REQUIRED / 凭证失效）都会移出轮转并释放出口</span></div>
@@ -2532,6 +2527,19 @@
                     </div>
                     <p id="antigravityWarmupSummary" class="warmup-summary" role="status">正在读取养号状态…</p>
                     <p id="antigravityWarmupError" class="warmup-error" role="alert" hidden></p>
+                    <div class="warmup-banage" id="antigravityWarmupBanAge" hidden>
+                        <div class="warmup-banage-head">
+                            <h5>养号后多久封号</h5>
+                            <div class="warmup-banage-legend">
+                                <span><i class="is-warmed"></i>养过号</span>
+                                <span><i class="is-never"></i>没养号</span>
+                            </div>
+                            <span class="warmup-banage-meta" id="antigravityWarmupBanAgeMeta"></span>
+                        </div>
+                        <div class="warmup-banage-stats" id="antigravityWarmupBanAgeStats"></div>
+                        <div id="antigravityWarmupBanAgeBars"></div>
+                        <p class="warmup-banage-note" id="antigravityWarmupBanAgeNote">口径：账号导入时间 → 首次 403 时刻。</p>
+                    </div>
                     <div id="antigravityWarmupAccounts"></div>
                     <p class="warmup-help">在下方勾选账号，点击「批量开启养号」。养号使用真实业务流量，逐步提高并发、缩短请求间隔。</p>
                     <details class="warmup-settings" id="antigravityWarmupSettings">
@@ -3486,8 +3494,8 @@
     </div>
 
     <!-- 引入公共JavaScript模块 -->
-    <script src="./front/common.js?v=relay-observability-20261128"></script>
-    <script src="./front/antigravity_ops.js?v=agy-ops-20261130"></script>
+    <script src="./front/common.js?v=relay-observability-20261130i"></script>
+    <script src="./front/antigravity_ops.js?v=agy-ops-20261130b"></script>
 
     <script src="./front/config_ui.js?v=20261127-spacing"></script>
 </body>

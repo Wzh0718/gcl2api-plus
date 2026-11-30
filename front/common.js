@@ -65,7 +65,7 @@ const AppState = {
     envLockedFields: new Set(),
     proxyGroups: [],
     proxyGroupsLoaded: false,
-    antigravityWarmup: { accounts: {}, ip_groups: {}, defaults: {} },
+    antigravityWarmup: { accounts: {}, ip_groups: {}, defaults: {}, ban_age: null },
 
     // 日志管理
     logWebSocket: null,
@@ -1887,6 +1887,101 @@ function renderAntigravityWarmupAccounts() {
     });
 }
 
+/* 「养号后多久封号」：导入 → 首次 403 的时长分布。
+ * 一张图两组颜色：每个档位一根柱子，柱长 = 该档封号数，柱内按数量切成
+ * 蓝（养过号）/ 灰（没养号）两段。分桶（含 7 / 14 / 30 天边界）由后端
+ * /antigravity/warmup 下发，前端只渲染，避免同一口径在前后端各写一份。 */
+function formatBanAgeParts(seconds) {
+    const value = Math.max(Number(seconds) || 0, 0);
+    const asDays = value >= 86400;
+    const raw = asDays ? value / 86400 : value / 3600;
+    const text = raw >= 10 ? Math.round(raw) : Math.round(raw * 10) / 10;
+    return { value: String(text), unit: asDays ? '天' : '小时' };
+}
+
+function formatBanAgeSpan(seconds) {
+    const parts = formatBanAgeParts(seconds);
+    return `${parts.value} ${parts.unit}`;
+}
+
+function renderAntigravityWarmupBanAge() {
+    const card = document.getElementById('antigravityWarmupBanAge');
+    const host = document.getElementById('antigravityWarmupBanAgeBars');
+    if (!card || !host) return;
+    const banAge = AppState.antigravityWarmup.ban_age || {};
+    const buckets = Array.isArray(banAge.buckets) ? banAge.buckets : [];
+    const known = Number(banAge.known || 0);
+    const missing = Number(banAge.missing || 0);
+    if (!buckets.length || (!known && !missing)) {
+        card.hidden = true;
+        return;
+    }
+    const groups = banAge.groups || {};
+    const warmed = groups.warmed || {};
+    const never = groups.never || {};
+
+    // 头部徽章：样本量 + 缺字段量，让「这张图能信到什么程度」写在脸上。
+    const meta = document.getElementById('antigravityWarmupBanAgeMeta');
+    if (meta) {
+        meta.textContent = missing
+            ? `样本 ${known} · 缺首次 403 ${missing}`
+            : `样本 ${known}`;
+    }
+
+    // 两张中位对比卡：养号到底把寿命推后了多少，先给结论再看分布。
+    const stats = document.getElementById('antigravityWarmupBanAgeStats');
+    if (stats) {
+        const statCard = (cls, label, group) => {
+            const count = Number(group.known || 0);
+            const median = group.median_seconds == null ? null : formatBanAgeParts(group.median_seconds);
+            return `<div class="warmup-banage-stat">
+                <span class="k"><i class="is-${cls}"></i>${label}</span>
+                <span class="v">${median ? median.value : '—'}${median ? `<small>${median.unit}</small>` : ''}</span>
+                <span class="n">${count ? `中位 · ${count} 个被封` : '暂无样本'}</span>
+            </div>`;
+        };
+        stats.innerHTML = statCard('warmed', '养过号', warmed) + statCard('never', '没养号', never);
+    }
+
+    // 每档一根柱：长度 = 该档封号数（按各档最大值缩放），段长 = 两组数量。
+    const max = Math.max(1, ...buckets.map(bucket => Number(bucket.count || 0)));
+    host.innerHTML = buckets.map(bucket => {
+        const warmedCount = Number(bucket.warmed || 0);
+        const neverCount = Number(bucket.never || 0);
+        const total = warmedCount + neverCount;
+        const warmedWidth = Math.round(warmedCount / max * 100);
+        const neverWidth = Math.round(neverCount / max * 100);
+        const share = total ? Math.round(warmedCount / total * 100) : 0;
+        const empty = total ? '' : ' is-empty';
+        return `<div class="warmup-banage-row${empty}">
+            <span class="warmup-banage-label">${escapeHtml(bucket.label)}</span>
+            <span class="warmup-banage-track" title="该档 ${total} 个：养过号 ${warmedCount} 个（${share}%）/ 没养号 ${neverCount} 个">
+                ${warmedWidth ? `<i class="is-warmed" style="width:${warmedWidth}%"></i>` : ''}
+                ${neverWidth ? `<i class="is-never" style="width:${neverWidth}%"></i>` : ''}
+            </span>
+            <span class="warmup-banage-counts">
+                <b class="is-warmed${warmedCount ? '' : ' is-zero'}">${warmedCount}</b>
+                <b class="is-never${neverCount ? '' : ' is-zero'}">${neverCount}</b>
+            </span>
+        </div>`;
+    }).join('');
+
+    const note = document.getElementById('antigravityWarmupBanAgeNote');
+    if (note) {
+        const lines = ['口径：账号导入时间 → 首次 403 时刻；已复检解禁的号仍计入。'];
+        if (missing) {
+            const warmedMissing = Number(banAge.missing_warmed || 0);
+            lines.push(`另有 ${missing} 个 403 历史账号缺「首次 403」时刻未计入`
+                + (warmedMissing ? `（其中养过号 ${warmedMissing} 个）` : '') + '。');
+        }
+        if (known && Number(never.known || 0)) {
+            lines.push('两组不是随机对照：早期导入的号多数没走养号，读差异时留意批次。');
+        }
+        note.innerHTML = lines.map(line => `<span>${escapeHtml(line)}</span>`).join('');
+    }
+    card.hidden = false;
+}
+
 async function loadAntigravityWarmupOverview(showErrors = true) {
     const errorMessage = document.getElementById('antigravityWarmupError');
     try {
@@ -1898,6 +1993,8 @@ async function loadAntigravityWarmupOverview(showErrors = true) {
             ip_groups: data.ip_groups || {},
             defaults: data.defaults || {},
             ladder: data.ladder || {},
+            // 「养号后多久封号」分布随看板一起下发；缺字段时保留上一次结果。
+            ban_age: data.ban_age || AppState.antigravityWarmup.ban_age || null,
             // 刷新时保留用户选中的筛选项，避免每次都回到「养号中」。
             filter: AppState.antigravityWarmup.filter || 'warming',
             loaded: true,
@@ -1923,6 +2020,7 @@ async function loadAntigravityWarmupOverview(showErrors = true) {
 
 function renderAntigravityWarmupControls() {
     renderAntigravityWarmupAccounts();
+    renderAntigravityWarmupBanAge();
     const defaultsForm = document.getElementById('antigravityWarmupDefaultsForm');
     if (defaultsForm && !defaultsForm.querySelector('input')) {
         defaultsForm.innerHTML = buildAntigravityWarmupConfigFields(

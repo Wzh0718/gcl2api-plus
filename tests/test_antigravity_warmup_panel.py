@@ -35,7 +35,18 @@ window.onload = () => {};
         'complete.json': state('complete.json', 'active'),
         'cancelled.json': state('cancelled.json', 'cancelled'),
         'off.json': state('off.json', 'off'),
-    }};
+    }, ban_age: {known: 6, missing: 2, missing_warmed: 1, buckets: [
+        {label: '0–6 小时', count: 1, warmed: 0, never: 1},
+        {label: '6–24 小时', count: 2, warmed: 1, never: 1},
+        {label: '1–3 天', count: 0, warmed: 0, never: 0},
+        {label: '3–7 天', count: 1, warmed: 0, never: 1},
+        {label: '7–14 天', count: 2, warmed: 2, never: 0},
+        {label: '14–30 天', count: 1, warmed: 0, never: 1},
+        {label: '30 天以上', count: 1, warmed: 0, never: 1},
+    ], groups: {
+        warmed: {known: 3, median_seconds: 9 * 86400},
+        never: {known: 3, median_seconds: 2 * 86400},
+    }}};
     // The credential page contains only an unrelated account: dashboard totals
     // and names must still come from the full overview, not the current page.
     AppState.antigravityCreds.data = {'off.json': {filename: 'off.json'}};
@@ -51,6 +62,28 @@ window.onload = () => {};
         settingsClosed: !document.getElementById('antigravityWarmupSettings').open,
         visibleWithoutExpanding: root.querySelector('.warmup-table').closest('details') === null,
         completionButtons: root.querySelectorAll('[data-warmup-complete]').length,
+        // 「养号后多久封号」留在养号看板里，排在账号表之前，7 / 14 / 30 天各占一条，
+        // 同一张图用两种颜色区分养过号与没养号。
+        banAgeHidden: document.getElementById('antigravityWarmupBanAge').hidden,
+        banAgeFirst: Boolean(
+            document.getElementById('antigravityWarmupBanAge')
+                .compareDocumentPosition(document.getElementById('antigravityWarmupAccounts'))
+            & Node.DOCUMENT_POSITION_FOLLOWING
+        ),
+        banAgeLegend: [...document.querySelectorAll('.warmup-banage-legend span')]
+            .map(el => el.textContent.trim()),
+        banAgeRows: [...document.querySelectorAll('#antigravityWarmupBanAgeBars .warmup-banage-row')]
+            .map(row => ({
+                label: row.querySelector('.warmup-banage-label').textContent,
+                warmed: row.querySelector('b.is-warmed').textContent,
+                never: row.querySelector('b.is-never').textContent,
+                warmedWidth: row.querySelector('i.is-warmed')?.style.width ?? null,
+                neverWidth: row.querySelector('i.is-never')?.style.width ?? null,
+            })),
+        banAgeNote: document.getElementById('antigravityWarmupBanAgeNote').textContent,
+        banAgeMeta: document.getElementById('antigravityWarmupBanAgeMeta').textContent,
+        banAgeStats: [...document.querySelectorAll('#antigravityWarmupBanAgeStats .warmup-banage-stat')]
+            .map(el => el.textContent.replace(/\\s+/g, ' ').trim()),
     };
     // 汇总行即筛选项：点「已完成」应只显示 active 的两行。
     document.querySelector('#antigravityWarmupSummary [data-warmup-filter="active"]').click();
@@ -142,6 +175,39 @@ def test_warmup_dashboard(template, size, tmp_path):
     assert all("养号已暂停" not in row for row in data["rows"])
     assert "养号已暂停" in data["pausedRows"][0] and "已永久退出养号" in data["exitRows"][0]
     assert data["completionButtons"] == 0
+    # 分桶顺序固定，7 / 14 / 30 天边界都单独成行。
+    assert data["banAgeHidden"] is False
+    assert data["banAgeFirst"] is True, "分布图应在账号表之前"
+    assert data["banAgeLegend"] == ["养过号", "没养号"]
+    assert [row["label"] for row in data["banAgeRows"]] == [
+        "0–6 小时", "6–24 小时", "1–3 天", "3–7 天", "7–14 天", "14–30 天", "30 天以上",
+    ]
+    # 同一档位两条彩色轨：7–14 天只有养过号 2 个，1–3 天两组都空。
+    assert data["banAgeRows"][4]["warmed"] == "2" and data["banAgeRows"][4]["never"] == "0"
+    assert data["banAgeRows"][4]["warmedWidth"] == "100%"
+    assert data["banAgeRows"][4]["neverWidth"] is None
+    # 6–24 小时 1 蓝 + 1 灰，各占 50%，两段相接组成一根满长柱子。
+    assert data["banAgeRows"][1]["warmedWidth"] == "50%"
+    assert data["banAgeRows"][1]["neverWidth"] == "50%"
+    assert data["banAgeRows"][2]["warmed"] == "0" and data["banAgeRows"][2]["never"] == "0"
+    assert data["banAgeRows"][2]["warmedWidth"] is None, "空档不画柱"
+    assert data["banAgeRows"][6]["never"] == "1"
+    # 一个档位一根柱，柱内按数量切段（max = 各档总数最大值 2）：
+    # 0–6 小时 只有 1 个没养号 => 50%；7–14 天 2 个养过号 => 100% 纯蓝。
+    assert data["banAgeRows"][0]["warmed"] == "0" and data["banAgeRows"][0]["never"] == "1"
+    assert data["banAgeRows"][0]["warmedWidth"] is None
+    assert data["banAgeRows"][0]["neverWidth"] == "50%"
+    # 结论前置：两张中位卡先给结论，注脚只讲口径与数据缺口。
+    assert data["banAgeMeta"] == "样本 6 · 缺首次 403 2"
+    assert len(data["banAgeStats"]) == 2
+    assert data["banAgeStats"][0].startswith("养过号 9天")
+    assert "中位 · 3 个被封" in data["banAgeStats"][0]
+    assert data["banAgeStats"][1].startswith("没养号 2天")
+    note = data["banAgeNote"]
+    assert "口径：账号导入时间 → 首次 403 时刻" in note
+    assert "另有 2 个 403 历史账号缺「首次 403」时刻未计入" in note
+    assert "其中养过号 1 个" in note
+    assert "两组不是随机对照" in note
     assert data["settingsClosed"] and data["visibleWithoutExpanding"]
     assert "first.json" in data["dialog"] and "当前状态：养号中" in data["dialog"]
     assert data["draftKept"] == "42"
