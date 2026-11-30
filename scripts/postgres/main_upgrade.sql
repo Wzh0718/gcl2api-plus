@@ -12,3 +12,17 @@ CREATE TABLE IF NOT EXISTS antigravity_relay_failures (
     reason TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_relay_failure_time ON antigravity_relay_failures(created_at);
+
+-- 老库补列：403 隔离与养号阶梯新增的两个字段。
+-- 用 to_regclass 守卫，半成品 schema 下不会因为表不存在而中断启动。
+DO $$
+BEGIN
+    IF to_regclass('antigravity_warmup_accounts') IS NOT NULL THEN
+        ALTER TABLE antigravity_warmup_accounts
+            ADD COLUMN IF NOT EXISTS stage_started_at DOUBLE PRECISION NOT NULL DEFAULT 0;
+    END IF;
+    IF to_regclass('antigravity_egress_reservations') IS NOT NULL THEN
+        ALTER TABLE antigravity_egress_reservations
+            ADD COLUMN IF NOT EXISTS reason TEXT NOT NULL DEFAULT 'account_deleted';
+    END IF;
+END $$;
