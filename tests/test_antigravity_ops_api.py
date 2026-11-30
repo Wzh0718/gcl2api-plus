@@ -108,6 +108,9 @@ async def test_quarantine_lists_403_accounts_with_reservation(client, storage):
     item = data["items"][0]
     assert item["credential"] == "tos.json"
     assert item["reservation"]["reason"] == "quarantine_tos"
+    # 未绑定节点 + 已隔离 => 面板应判为「已释放」，即使没有保留记录
+    assert item["binding_released"] is True
+    assert item["stopped_at"] > 0
     assert data["by_category"]["account_forbidden"] == 1
 
 
