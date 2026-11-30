@@ -67,6 +67,50 @@ VERIFIED_LOCALES: Tuple[Tuple[str, int], ...] = (
     ("zh-CN", 4),
 )
 
+# 出口国家 → 该国家真实终端可能出现的 Accept-Language 分布。
+#
+# 为什么不只看账号名：一个 de-DE 的账号从巴西出口发请求，本身就是矛盾特征。
+# 显式绑定国家后，同一账号的语言仍然稳定（国家不变则取值不变），但换到不同
+# 国家池的账号不会共用同一套语言分布。
+#
+# 未收录的国家回退到 VERIFIED_LOCALES，保持既有行为不变。
+COUNTRY_LOCALES: Dict[str, Tuple[Tuple[str, int], ...]] = {
+    "US": (("en-US", 68), ("es-MX", 14), ("en-GB", 8), ("zh-CN", 5), ("pt-BR", 3), ("fr-FR", 2)),
+    "GB": (("en-GB", 84), ("en-US", 10), ("pl-PL", 4), ("fr-FR", 2)),
+    "DE": (("de-DE", 88), ("en-US", 7), ("tr-TR", 3), ("ru-RU", 2)),
+    "FR": (("fr-FR", 89), ("en-US", 9), ("ar-MA", 2)),
+    "ES": (("es-ES", 90), ("en-US", 8), ("ca-ES", 2)),
+    "IT": (("it-IT", 90), ("en-US", 10)),
+    "NL": (("nl-NL", 89), ("en-US", 11)),
+    "BR": (("pt-BR", 92), ("en-US", 8)),
+    "AR": (("es-AR", 88), ("es-ES", 7), ("en-US", 5)),
+    "MX": (("es-MX", 88), ("en-US", 12)),
+    "CO": (("es-CO", 85), ("es-ES", 10), ("en-US", 5)),
+    "CL": (("es-CL", 86), ("es-ES", 8), ("en-US", 6)),
+    "PE": (("es-PE", 86), ("es-ES", 8), ("en-US", 6)),
+    "JP": (("ja-JP", 95), ("en-US", 5)),
+    "KR": (("ko-KR", 95), ("en-US", 5)),
+    "IN": (("en-IN", 62), ("en-GB", 25), ("hi-IN", 13)),
+    "SG": (("en-SG", 55), ("en-US", 25), ("zh-CN", 15), ("ta-SG", 5)),
+    "HK": (("zh-HK", 70), ("en-US", 30)),
+    "TW": (("zh-TW", 85), ("en-US", 15)),
+    "CN": (("zh-CN", 90), ("en-US", 10)),
+    "TR": (("tr-TR", 88), ("en-US", 12)),
+    # 181.177.x / 95.164.245.x 生产实测落在亚美尼亚段。
+    "AM": (("hy-AM", 45), ("ru-RU", 40), ("en-US", 15)),
+    "AE": (("ar-AE", 65), ("en-US", 30), ("hi-IN", 5)),
+    "RU": (("ru-RU", 88), ("en-US", 12)),
+    "PL": (("pl-PL", 90), ("en-US", 10)),
+    "CA": (("en-CA", 70), ("en-US", 20), ("fr-CA", 10)),
+    "AU": (("en-AU", 84), ("en-US", 16)),
+}
+
+# 出口国家由健康巡检写入，请求路径只读缓存：build_antigravity_headers 是同步
+# 函数，不能在每个请求上查一次库。缓存未命中时回退账号哈希派生，因此没有出口
+# 观测的账号行为与改动前完全一致。
+_COUNTRY_CACHE: Dict[str, str] = {}
+_COUNTRY_CACHE_MAX = 4096
+
 _PROFILE_KEY = "device_profile"
 _DERIVE_PREFIX = "agy-device-profile:v1:"
 
@@ -129,18 +173,53 @@ def derive_device_profile(credential_name: str) -> Dict[str, str]:
     }
 
 
-def derive_locale(credential_name: str) -> str:
-    """按账号名稳定派生 Accept-Language；空名返回默认 en-US。"""
+def remember_egress_country(credential_name: str, country: Any) -> None:
+    """Record the country observed for this account's egress.
+
+    Called from the account-health write path, which already queries the row.
+    No extra database read is introduced on the request path.
+    """
     if not credential_name:
-        return VERIFIED_LOCALES[0][0]
-    bucket = (_digest_int("locale:" + credential_name) >> 16) % 100
-    total = sum(weight for _, weight in VERIFIED_LOCALES) or 1
+        return
+    normalized = str(country or "").strip().upper()
+    if not normalized or len(normalized) > 8:
+        _COUNTRY_CACHE.pop(credential_name, None)
+        return
+    if len(_COUNTRY_CACHE) >= _COUNTRY_CACHE_MAX:
+        _COUNTRY_CACHE.clear()
+    _COUNTRY_CACHE[credential_name] = normalized
+
+
+def egress_country_for(credential_name: str) -> Optional[str]:
+    """Last observed egress country for the account, or None when unknown."""
+    return _COUNTRY_CACHE.get(credential_name or "")
+
+
+def _pick_from_pool(credential_name: str, pool: Tuple[Tuple[str, int], ...], purpose: str) -> str:
+    bucket = (_digest_int(f"{purpose}:" + credential_name) >> 16) % 100
+    total = sum(weight for _, weight in pool) or 1
     cursor = 0
-    for locale, weight in VERIFIED_LOCALES:
+    for locale, weight in pool:
         cursor += weight
         if bucket < cursor * 100 // total:
             return locale
-    return VERIFIED_LOCALES[0][0]
+    return pool[0][0]
+
+
+def derive_locale(credential_name: str, country: Optional[str] = None) -> str:
+    """Derive a stable Accept-Language for the account.
+
+    With an observed egress country the value comes from that country's pool, so
+    ``de-DE`` never appears behind a Brazilian exit. Without one the account-name
+    hash is used, which keeps pre-existing accounts byte-identical.
+    """
+    if not credential_name:
+        return VERIFIED_LOCALES[0][0]
+    normalized = str(country or "").strip().upper()
+    pool = COUNTRY_LOCALES.get(normalized)
+    if pool:
+        return _pick_from_pool(credential_name, pool, "locale-country")
+    return _pick_from_pool(credential_name, VERIFIED_LOCALES, "locale")
 
 
 def normalize_profile(raw: Any) -> Optional[Dict[str, str]]:

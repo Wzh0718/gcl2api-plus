@@ -424,7 +424,13 @@ def _normalize_part_thought_signature(part: Dict[str, Any], model_name: str) -> 
     normalized = part.copy()
     if _should_skip_thought_signature(normalized, model_name):
         normalized.pop("thought_signature", None)
-        normalized["thoughtSignature"] = SKIP_THOUGHT_SIGNATURE_VALIDATOR
+        # 保留上游给的真实签名：实测 216B 签名跨请求原样回传仍返回 200
+        # （2026-11-30，gemini-3.1-flash-lite / get_weather 两轮往返），签名不
+        # 绑定本地产出的内容。此前无条件覆盖成固定常量，会让每一轮 toolcall
+        # 都带同一个 41 字节字符串，本身就是一种可识别特征。
+        existing = normalized.get("thoughtSignature")
+        if not isinstance(existing, str) or not existing.strip():
+            normalized["thoughtSignature"] = SKIP_THOUGHT_SIGNATURE_VALIDATOR
     return normalized
 
 

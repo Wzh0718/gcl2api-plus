@@ -415,7 +415,13 @@ def _generate_request_id(conversation_id: str, trajectory_id: str, step: int) ->
 
 
 def _build_labels(model: str, state: AntigravitySessionState) -> Dict[str, str]:
-    """构建 labels 9 键全集，对齐真实 hub 客户端（2.25.0 实抓）。
+    """构建 labels 全集，对齐真实客户端 wire schema。
+
+    2026-11 的 CLI 1.5.20 / hub 2.35.2 二进制里只剩 5 个键：cascade_id、
+    trajectory_id、request_id、last_step_index、model_enum。早期实抓（2.25.0）
+    里的 root_cascade_id、used_claude、used_claude_conservative、
+    used_non_gemini_model 在新二进制中已完全不存在（strings 精确匹配 0 次），
+    继续发送等于声明自己是已下线的构建。
 
     model_enum 必须填服务端 fetchAvailableModels 下发的枚举名
     （如 MODEL_PLACEHOLDER_M318），而非模型 ID——真实客户端如此。
@@ -424,20 +430,15 @@ def _build_labels(model: str, state: AntigravitySessionState) -> Dict[str, str]:
     """
     from src.antigravity_model_catalog import get_model_enum
 
-    used_claude = "claude" in model.lower()
     label_step = max(state.step_index - 1, 0)
     return {
         "cascade_id": state.conversation_id,
-        "root_cascade_id": state.conversation_id,
         # 官方同一轨迹内恒定为 <trajectory_id>-0（实抓 2.25.0/1.5.9 两步都是 -0），
         # 递增属于官方不存在的形态；步进由 last_step_index 与信封 requestId 表达。
         "request_id": f"{state.trajectory_id}-0",
         "trajectory_id": state.trajectory_id,
         "last_step_index": str(label_step),
         "model_enum": get_model_enum(model),
-        "used_claude": str(used_claude).lower(),
-        "used_claude_conservative": str(used_claude).lower(),
-        "used_non_gemini_model": "false" if model.lower().startswith("gemini") else "true",
     }
 
 
@@ -655,7 +656,13 @@ def build_antigravity_headers(
     # 有账号上下文时带上该账号稳定的语言偏好：整池同一个 Accept-Language
     # 是比 UA 更容易聚合的特征。探测类调用（无账号）保持原有头不变。
     if credential_data is not None or credential_name:
-        headers["Accept-Language"] = derive_locale(credential_name or "")
+        from src.antigravity_device_profile import derive_locale, egress_country_for
+
+        # 出口国家由健康巡检写入进程缓存；未观测到国家时回退账号哈希，
+        # 与本次改动前完全一致。
+        headers["Accept-Language"] = derive_locale(
+            credential_name or "", egress_country_for(credential_name or "")
+        )
     return headers
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json as json_module
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, Optional
@@ -39,13 +40,63 @@ def encode_request_body(data: Any, json: Any) -> Optional[bytes]:
     return str(data).encode("utf-8")
 
 
-def antigravity_profile_for_url(url: str) -> str:
+# The official client switched CloudCode to HTTP/2 in 2.31.0 (see
+# tests/fixtures/agy_transport_2.31.0.json). Accounts claiming an older build
+# must keep HTTP/1.1, otherwise the protocol contradicts the User-Agent.
+CLOUDCODE_HTTP2_MIN_VERSION = (2, 31, 0)
+
+_HUB_VERSION_PATTERN = re.compile(r"antigravity/hub/(\d+)\.(\d+)\.(\d+)")
+
+
+def hub_version_from_user_agent(user_agent: str) -> Optional[str]:
+    """Extract ``major.minor.patch`` from an Antigravity hub User-Agent."""
+    match = _HUB_VERSION_PATTERN.search(user_agent or "")
+    if not match:
+        return None
+    return ".".join(match.groups())
+
+
+def hub_version_supports_http2(version: Optional[str]) -> bool:
+    """Whether the claimed hub build negotiates HTTP/2 for CloudCode.
+
+    Unknown or unparsable versions keep HTTP/1.1: an unrecognised claim must
+    not silently promote the transport to a protocol we cannot justify.
+    """
+    if not version:
+        return False
+    match = _HUB_VERSION_PATTERN.search(f"antigravity/hub/{version}")
+    if not match:
+        return False
+    try:
+        parsed = tuple(int(part) for part in match.groups())
+    except ValueError:
+        return False
+    return parsed >= CLOUDCODE_HTTP2_MIN_VERSION
+
+
+def antigravity_profile_for_url(url: str, hub_version: Optional[str] = None) -> str:
     parsed = urlsplit(url)
     if parsed.hostname == "oauth2.googleapis.com":
         return "oauth"
     if parsed.hostname == "play.googleapis.com":
         return "telemetry"
-    return "cloudcode"
+    # 当前通道按 CLI（antigravity/cli/*）走，CloudCode 固定 HTTP/1.1：官方 CLI
+    # 实测就是 HTTP/1.1（reports/agy-other-features-2026-11-16.md）。hub 通道的
+    # HTTP/2 能力保留在 Go helper（cloudcode-h2 profile），等切回 hub 再启用；
+    # 现在发 h2 反而会与 CLI 身份冲突。
+    return "cloudcode-h1"
+
+
+def cloudcode_profile_for_headers(headers: Optional[Dict[str, str]]) -> str:
+    """Pick the CloudCode transport profile from the outgoing User-Agent."""
+    user_agent = ""
+    for key, value in (headers or {}).items():
+        if key.lower() == "user-agent":
+            user_agent = str(value or "")
+            break
+    return antigravity_profile_for_url(
+        "https://cloudcode-pa.googleapis.com", hub_version_from_user_agent(user_agent)
+    )
 
 
 class AgyNativeTransport:
@@ -265,11 +316,18 @@ class AgyNativeTransport:
             for key, value in dict(headers or {}).items()
             if key.lower() not in {"accept-encoding", "content-length", "connection"}
         }
+        user_agent = ""
+        for key, value in (headers or {}).items():
+            if key.lower() == "user-agent":
+                user_agent = str(value or "")
+                break
         result.update(
             {
                 "X-Agy-Target-Url": url,
                 "X-Agy-Proxy-Url": "" if proxy_url is None else str(proxy_url),
-                "X-Agy-Profile": antigravity_profile_for_url(url),
+                "X-Agy-Profile": antigravity_profile_for_url(
+                    url, hub_version_from_user_agent(user_agent)
+                ),
                 "X-Agy-Timeout-Ms": str(max(int(timeout * 1000), 1)),
                 "X-Agy-Streaming": "1" if streaming else "0",
             }
