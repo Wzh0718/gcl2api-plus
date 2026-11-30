@@ -142,6 +142,26 @@ def rank_antigravity_image_candidates(
     ranked.sort(key=lambda item: item[0])
     return [filename for _, filename in ranked]
 
+def _remember_egress_country(credential_name: str, health: Any) -> None:
+    """Publish the observed egress country to the device-profile cache.
+
+    The request path builds Accept-Language synchronously and must not query the
+    database for it, so the health path — which already holds the row — hands the
+    value over. Failures are swallowed: this only affects header contents.
+    """
+    if not isinstance(health, dict):
+        return
+    country = health.get("egress_country")
+    if not country:
+        return
+    try:
+        from src.antigravity_device_profile import remember_egress_country
+
+        remember_egress_country(credential_name, country)
+    except Exception:  # noqa: BLE001 - cache only; never break health reads
+        pass
+
+
 class CredentialManager:
     """
     统一凭证管理器
@@ -814,17 +834,21 @@ class CredentialManager:
         self, credential_name: str
     ) -> Dict[str, Any]:
         await self._ensure_initialized()
-        return await self._storage_adapter.get_antigravity_account_health(
+        health = await self._storage_adapter.get_antigravity_account_health(
             credential_name
         )
+        _remember_egress_country(credential_name, health)
+        return health
 
     async def update_antigravity_account_health(
         self, credential_name: str, **updates: Any
     ) -> Dict[str, Any]:
         await self._ensure_initialized()
-        return await self._storage_adapter.update_antigravity_account_health(
+        health = await self._storage_adapter.update_antigravity_account_health(
             credential_name, **updates
         )
+        _remember_egress_country(credential_name, health or updates)
+        return health
 
     async def remove_credential(self, credential_name: str, mode: str = "geminicli") -> bool:
         """删除一个凭证"""

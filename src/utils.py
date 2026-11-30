@@ -33,11 +33,35 @@ GEMINICLI_USER_AGENT = get_geminicli_user_agent()
 # hub 通道周更，CL 只能从新二进制 --stamp 获取；复跑方法见上述文档 §5。
 ANTIGRAVITY_HUB_VERSION = os.getenv("ANTIGRAVITY_HUB_VERSION", "2.35.2")
 ANTIGRAVITY_HUB_CL = os.getenv("ANTIGRAVITY_HUB_CL", "1029311855")
+
+# 客户端通道：cli（官方命令行客户端）或 hub（IDE 轨道）。
+#
+# 2026-11-30 起默认 cli：hub（IDE）通道在本机二进制里带有桌面采集能力
+# （com.apple.dock / SystemUIServer / DESKTOP_IN_USE / cmd+ctrl+space），
+# 声称 IDE 却从不产生桌面遥测，本身就是身份与行为不符；CLI 通道不需要这些，
+# 且官方 CLI 实测 CloudCode 走 HTTP/1.1，与网关现有传输一致。
+ANTIGRAVITY_CHANNEL = (os.getenv("ANTIGRAVITY_CHANNEL") or "cli").strip().lower()
+
+
+def antigravity_channel() -> str:
+    """当前生效的客户端通道。
+
+    每次调用重读环境变量而不是只用模块常量：测试需要在不重启进程的情况下
+    切换通道，运维也能在容器里改 ANTIGRAVITY_CHANNEL 后热生效。
+    """
+    return (os.getenv("ANTIGRAVITY_CHANNEL") or "cli").strip().lower()
+
+# 官方 CLI 实读值：version 来自 `agy --version`（1.5.20），构建号来自二进制内
+# `10xxxxxxxx` 常量（1031873201）。CLI 与 hub 的版本/构建号是两套序列，不能混用。
+ANTIGRAVITY_CLI_VERSION = os.getenv("ANTIGRAVITY_CLI_VERSION", "1.5.20")
+ANTIGRAVITY_CLI_BUILD = os.getenv("ANTIGRAVITY_CLI_BUILD", "1031873201")
+ANTIGRAVITY_CLI_AUTH_METHOD = os.getenv("ANTIGRAVITY_CLI_AUTH_METHOD", "consumer")
+
 # 平台字段的部署级默认值。变量名沿用历史命名（容器里已注入），语义是
-# "hub UA 的 os_type/arch 兜底"，与已退役的 CLI 轨迹无关。
+# "UA 的 os_type/arch 兜底"。
 ANTIGRAVITY_PLATFORM_OS_TYPE = os.getenv("ANTIGRAVITY_CLI_OS_TYPE", "linux")
 ANTIGRAVITY_PLATFORM_ARCH = os.getenv("ANTIGRAVITY_CLI_ARCH", "amd64")
-# 2.35.x 起官方 UA 末尾带遥测开关；实抓为 false（--disable_telemetry）。
+# 2.35.x 起官方 hub UA 末尾带遥测开关；实抓为 false（--disable_telemetry）。
 DATACOLLECTION_OPT_IN = os.getenv("ANTIGRAVITY_DATACOLLECTION_OPT_IN", "false").strip().lower()
 
 
@@ -47,10 +71,21 @@ def build_antigravity_user_agent(
     arch: str = ANTIGRAVITY_PLATFORM_ARCH,
     cl: Optional[str] = None,
 ) -> str:
-    """Build the AGY hub-track User-Agent（真实官方客户端形态）。
+    """Build the AGY User-Agent for the active channel.
+
+    cli 通道（默认）：
+        antigravity/cli/1.5.20 (aidev_client; os_type=linux; arch=amd64;
+                                cl=1031873201; auth_method=consumer)
+    hub 通道（ANTIGRAVITY_CHANNEL=hub）保持 2.35.x 形态不变。
 
     version/cl 为 None 时取配置系统值（ENV > 面板配置 > 默认）。
     """
+    if antigravity_channel() == "cli":
+        return (
+            f"antigravity/cli/{version or ANTIGRAVITY_CLI_VERSION} "
+            f"(aidev_client; os_type={os_type}; arch={arch}; "
+            f"cl={cl or ANTIGRAVITY_CLI_BUILD}; auth_method={ANTIGRAVITY_CLI_AUTH_METHOD})"
+        )
     if version is None or cl is None:
         from config import get_antigravity_hub_cl_sync, get_antigravity_hub_version_sync
 
@@ -88,6 +123,13 @@ def get_antigravity_user_agent_for(
     from src.antigravity_device_profile import cl_for_version, get_device_profile
 
     profile = get_device_profile(credential_data, credential_name)
+    if antigravity_channel() == "cli":
+        # CLI 的版本/构建号是独立序列，不能沿用 hub 画像的 hub_version/cl；
+        # 只有平台字段（os_type/arch）继续按账号分散。
+        return build_antigravity_user_agent(
+            os_type=profile["os_type"], arch=profile["arch"],
+        )
+
     version = profile["hub_version"]
     cl = profile["cl"]
     if version_override:

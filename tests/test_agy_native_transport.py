@@ -10,10 +10,77 @@ def test_antigravity_profile_matches_official_endpoint_split():
 
     assert antigravity_profile_for_url("https://play.googleapis.com/log") == "telemetry"
     assert antigravity_profile_for_url("https://oauth2.googleapis.com/token") == "oauth"
-    assert antigravity_profile_for_url("https://www.googleapis.com/oauth2/v2/userinfo") == "cloudcode"
+    assert antigravity_profile_for_url("https://www.googleapis.com/oauth2/v2/userinfo") == "cloudcode-h1"
     assert antigravity_profile_for_url(
         "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent"
-    ) == "cloudcode"
+    ) == "cloudcode-h1"
+
+
+def test_cloudcode_profile_is_http1_while_the_cli_channel_is_active():
+    """CLI 实测走 HTTP/1.1，所以 CloudCode 固定 h1。
+
+    Go helper 保留 cloudcode-h2 profile 供 hub 通道使用，但 Python 侧现在不发
+    h2：声称 antigravity/cli/* 却用 HTTP/2 会造出比 HTTP/1.1 更明显的矛盾。
+    """
+    from src.agy_native_transport import (
+        antigravity_profile_for_url,
+        hub_version_from_user_agent,
+        hub_version_supports_http2,
+    )
+
+    url = "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent"
+    assert antigravity_profile_for_url(url, "2.35.2") == "cloudcode-h1"
+    assert antigravity_profile_for_url(url, "2.31.0") == "cloudcode-h1"
+    assert antigravity_profile_for_url(url, None) == "cloudcode-h1"
+
+    ua = "antigravity/hub/2.35.2 (aidev_client; os_type=darwin; arch=arm64; cl=1029311855)"
+    assert hub_version_from_user_agent(ua) == "2.35.2"
+    assert hub_version_from_user_agent("python-httpx/0.28.1") is None
+    # 版本解析能力保留：切回 hub 通道时按版本选协议。
+    assert hub_version_supports_http2("2.35.2") is True
+    assert hub_version_supports_http2("2.30.9") is False
+    assert hub_version_supports_http2(None) is False
+
+
+def test_native_headers_pick_profile_from_the_user_agent():
+    """_headers 只该看一次 UA，不要求调用方额外传版本。"""
+    from src.agy_native_transport import AgyNativeTransport
+
+    transport = AgyNativeTransport()
+    url = "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent"
+
+    modern = transport._headers(
+        url=url,
+        headers={
+            "User-Agent": "antigravity/hub/2.35.2 (aidev_client; os_type=darwin; arch=arm64; cl=1029311855)"
+        },
+        proxy_url=None,
+        timeout=1.0,
+        streaming=False,
+    )
+    legacy = transport._headers(
+        url=url,
+        headers={
+            "User-Agent": "antigravity/hub/2.28.2 (aidev_client; os_type=linux; arch=amd64; cl=1009437749)"
+        },
+        proxy_url=None,
+        timeout=1.0,
+        streaming=False,
+    )
+    cli = transport._headers(
+        url=url,
+        headers={
+            "User-Agent": "antigravity/cli/1.5.20 (aidev_client; os_type=linux; arch=amd64; cl=1021519450; auth_method=consumer)"
+        },
+        proxy_url=None,
+        timeout=1.0,
+        streaming=False,
+    )
+
+    assert modern["X-Agy-Profile"] == "cloudcode-h1"
+    assert legacy["X-Agy-Profile"] == "cloudcode-h1"
+    assert cli["X-Agy-Profile"] == "cloudcode-h1"
+    assert "User-Agent" in cli and cli["User-Agent"].startswith("antigravity/cli/1.5.20")
 
 
 def test_native_body_encoding_preserves_json_and_form_contracts():

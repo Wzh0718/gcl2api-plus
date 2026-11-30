@@ -8,25 +8,39 @@ from unittest.mock import AsyncMock, patch
 
 
 class AntigravityUserAgentTests(unittest.TestCase):
-    def test_builder_matches_real_hub_header_shape(self):
+    def test_builder_emits_cli_shape_by_default(self):
         from src.utils import build_antigravity_user_agent
 
+        with patch.dict(os.environ, {"ANTIGRAVITY_CHANNEL": "cli"}, clear=False):
+            ua = build_antigravity_user_agent(
+                version="1.5.20", os_type="linux", arch="amd64", cl="1031873201"
+            )
         self.assertEqual(
-            build_antigravity_user_agent(
-                version="2.25.0",
-                os_type="linux",
-                arch="amd64",
-                cl="1003475615",
-            ),
+            ua,
+            "antigravity/cli/1.5.20 (aidev_client; os_type=linux; "
+            "arch=amd64; cl=1031873201; auth_method=consumer)",
+        )
+
+    def test_builder_matches_real_hub_header_shape_on_hub_channel(self):
+        from src.utils import build_antigravity_user_agent
+
+        with patch.dict(os.environ, {"ANTIGRAVITY_CHANNEL": "hub"}, clear=False):
+            ua = build_antigravity_user_agent(
+                version="2.25.0", os_type="linux", arch="amd64", cl="1003475615"
+            )
+        self.assertEqual(
+            ua,
             "antigravity/hub/2.25.0 (aidev_client; os_type=linux; "
             "arch=amd64; cl=1003475615; datacollection_opt_in=false)",
         )
 
-    def test_cli_track_builder_is_retired(self):
-        # CLI 轨迹已退役：任何代码都不应再能构造 cli UA。
-        import src.utils as utils
+    def test_cli_track_is_the_default_channel(self):
+        # 2026-11-30 起默认 cli：hub 通道要求桌面遥测，网关无法产生。
+        from src.utils import antigravity_channel
 
-        self.assertFalse(hasattr(utils, "build_antigravity_cli_user_agent"))
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ANTIGRAVITY_CHANNEL", None)
+            self.assertEqual(antigravity_channel(), "cli")
 
     def test_default_header_does_not_use_obsolete_windows_signature(self):
         with patch.dict(os.environ, {}, clear=False):
