@@ -71,3 +71,36 @@ async def test_direct_release_keeps_audit_row_but_frees_ip(storage):
         "tos2.json", "138.59.204.214", "quarantine_tos", expires_at=now + 3600
     )
     assert await storage.is_antigravity_egress_ip_in_use("other.json", "138.59.204.214")
+
+
+@pytest.mark.asyncio
+async def test_detach_covers_fixed_proxy_ip_accounts(storage):
+    """fixed_proxy_ip 直连模式的号，旧解绑接口会拒绝，必须走 detach。"""
+    await storage.store_credential("pin.json", {"access_token": "t"}, mode="antigravity")
+    await storage.create_proxy_group(name="PX6")
+    group = (await storage.list_proxy_groups())[0]
+    await storage.import_proxy_group_nodes(
+        group["id"], [{"name": "n1", "proxy_url": "http://u:p@10.9.9.9:9000"}]
+    )
+    async with __import__("aiosqlite").connect(str(storage._db_path)) as db:
+        node = await (await db.execute("SELECT id FROM proxy_group_nodes LIMIT 1")).fetchone()
+        await db.execute(
+            "UPDATE antigravity_credentials SET bound_proxy_node_id=?, fixed_proxy_ip='10.9.9.9' "
+            "WHERE filename='pin.json'",
+            (node[0],),
+        )
+        await db.commit()
+
+    assert not await storage.invalidate_antigravity_proxy_binding("pin.json", cooldown_seconds=0)
+    out = await storage.detach_antigravity_egress("pin.json", cooldown_seconds=300)
+    assert out["detached"] is True
+    assert out["fixed_proxy_ip"] == "10.9.9.9"
+    async with __import__("aiosqlite").connect(str(storage._db_path)) as db:
+        row = await (await db.execute(
+            "SELECT bound_proxy_node_id, fixed_proxy_ip FROM antigravity_credentials WHERE filename='pin.json'"
+        )).fetchone()
+        cool = await (await db.execute(
+            "SELECT cooldown_until FROM proxy_group_nodes WHERE id=?", (node[0],)
+        )).fetchone()
+    assert row == (None, None)
+    assert cool[0] > 0

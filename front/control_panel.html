@@ -1668,6 +1668,7 @@
     <link rel="stylesheet" href="./front/network_policy.css?v=20261113">
     <link rel="stylesheet" href="./front/account_usage.css?v=account-usage-dialog">
     <link rel="stylesheet" href="./front/warmup.css?v=warmup-dashboard">
+    <link rel="stylesheet" href="./front/antigravity_ops.css?v=agy-ops-20261130">
     <link rel="stylesheet" href="./front/api_keys.css?v=20261127-4">
     <link rel="stylesheet" href="./front/header.css?v=update-dot-20261127">
     <link rel="stylesheet" href="./front/studio.css?v=20261127-buttons">
@@ -1719,6 +1720,9 @@
                     <button type="button" class="tab" onclick="switchTab('antigravity', this)"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6l-8-3Zm-4 9 3 3 5-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Antigravity 认证</button>
                     <button type="button" class="tab" onclick="switchTab('upload', this)"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>凭证上传</button>
                     <button type="button" class="tab" onclick="switchTab('antigravity-manage', this)"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 5h16v14H4zM8 9h3m-3 5h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>凭证管理</button>
+                    <button type="button" class="tab" onclick="switchTab('warmup', this); loadAntigravityWarmupOverview();"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 21V9m0 0c0-3 2-5 5-5 0 3-2 5-5 5Zm0 5c0-3-2-5-5-5 0 3 2 5 5 5Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>养号</button>
+                    <button type="button" class="tab" onclick="openAgyOpsTab('ip-pool', this)"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v6m0 6v6M3 12h6m6 0h6M7 7l3 3m4 4 3 3m0-10-3 3m-4 4-3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>IP 池</button>
+                    <button type="button" class="tab" onclick="openAgyOpsTab('quarantine', this)"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6l-8-3Zm-2 9 2 2 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>隔离池</button>
                 </div>
                 <div class="navigation-group" role="group" aria-label="用量计费">
                     <span class="navigation-group-label">用量计费</span>
@@ -2334,23 +2338,6 @@
                     <button class="download-all-btn" onclick="downloadAllAntigravityCreds()">打包下载所有文件</button>
                 </div>
 
-                <section class="warmup-dashboard" aria-labelledby="antigravityWarmupTitle">
-                    <div class="warmup-heading">
-                        <h4 id="antigravityWarmupTitle">养号看板</h4>
-                        <button type="button" class="warmup-button" onclick="loadAntigravityWarmupOverview()">刷新养号状态</button>
-                    </div>
-                    <p id="antigravityWarmupSummary" class="warmup-summary" role="status">正在读取养号状态…</p>
-                    <p id="antigravityWarmupError" class="warmup-error" role="alert" hidden></p>
-                    <div id="antigravityWarmupAccounts"></div>
-                    <p class="warmup-help">在下方勾选账号，点击「批量开启养号」。养号使用真实业务流量，逐步提高并发、缩短请求间隔。</p>
-                    <details class="warmup-settings" id="antigravityWarmupSettings">
-                        <summary>养号设置</summary>
-                        <p class="warmup-help">默认参数用于首次开启养号；已有账号请在「管理」中调整。</p>
-                        <div id="antigravityWarmupDefaultsForm" class="warmup-config-grid"></div>
-                        <button type="button" class="warmup-button" onclick="saveAntigravityWarmupDefaults()">保存默认参数</button>
-                        <div id="antigravityWarmupIpGroups"></div>
-                    </details>
-                </section>
 
                 <!-- 批量操作控件 -->
                 <div class="batch-controls">
@@ -2465,6 +2452,93 @@
             </div>
 
             <!-- 调用统计标签页 -->
+            <div id="ip-poolTab" class="tab-content">
+                <div class="ops-page">
+                    <div class="ops-head">
+                        <div>
+                            <h1>IP 池（出口节点）</h1>
+                            <p class="ops-sub" id="ipPoolSubtitle">正在读取节点状态…</p>
+                        </div>
+                        <div class="ops-actions">
+                            <button type="button" class="warmup-button" onclick="loadIpPool()">刷新节点</button>
+                        </div>
+                    </div>
+                    <div id="ipPoolError" class="ops-error" role="alert" hidden></div>
+                    <div id="ipPoolTiles" class="ops-tiles"></div>
+                    <div class="ops-toolbar">
+                        <input id="ipPoolSearch" class="ops-input" placeholder="搜索出口 IP / 端口 / 邮箱 / 账号" oninput="renderIpPoolTable()">
+                        <select id="ipPoolStateFilter" class="ops-select" onchange="renderIpPoolTable()">
+                            <option value="">状态：全部</option>
+                            <option value="free">空闲</option>
+                            <option value="bound">已绑定</option>
+                            <option value="expired">已过期</option>
+                            <option value="cooling">冷却中</option>
+                            <option value="reserved">保留期</option>
+                        </select>
+                        <span id="ipPoolCount" class="ops-hint"></span>
+                    </div>
+                    <div id="ipPoolTable" class="ops-table-wrap"><div class="ops-empty">正在加载…</div></div>
+                    <div class="ops-card">
+                        <h3>口径</h3>
+                        <div class="ops-kv"><span>可分配</span><span>启用 ∧ 未过期 ∧ 未绑定（独占绑定下一号一出口）</span></div>
+                        <div class="ops-kv"><span>保留期</span><span>账号删除或 403 隔离时释放的出口，在保留期内不分配给任何账号</span></div>
+                        <div class="ops-kv"><span>已过期</span><span>节点到期后仍占编号，需要续费或删除</span></div>
+                    </div>
+                </div>
+            </div>
+            <div id="quarantineTab" class="tab-content">
+                <div class="ops-page">
+                    <div class="ops-head">
+                        <div>
+                            <h1>隔离池（403）</h1>
+                            <p class="ops-sub" id="quarantineSubtitle">正在读取隔离状态…</p>
+                        </div>
+                        <div class="ops-actions">
+                            <button type="button" class="warmup-button" onclick="loadQuarantine()">刷新隔离池</button>
+                        </div>
+                    </div>
+                    <div id="quarantineError" class="ops-error" role="alert" hidden></div>
+                    <div id="quarantineTiles" class="ops-tiles"></div>
+                    <div class="ops-toolbar">
+                        <input id="quarantineSearch" class="ops-input" placeholder="搜索邮箱 / 凭证 / 出口 IP" oninput="renderQuarantineTable()">
+                        <select id="quarantineCategoryFilter" class="ops-select" onchange="renderQuarantineTable()">
+                            <option value="">类别：全部</option>
+                            <option value="account_forbidden">TOS_VIOLATION</option>
+                            <option value="validation_required">VALIDATION_REQUIRED</option>
+                            <option value="auth_invalid">凭证失效</option>
+                        </select>
+                        <span id="quarantineCount" class="ops-hint"></span>
+                    </div>
+                    <div id="quarantineTable" class="ops-table-wrap"><div class="ops-empty">正在加载…</div></div>
+                    <div class="ops-card">
+                        <h3>隔离规则</h3>
+                        <div class="ops-kv"><span>触发</span><span>账号级 403（TOS / VALIDATION_REQUIRED / 凭证失效）都会移出轮转并释放出口</span></div>
+                        <div class="ops-kv"><span>不释放</span><span>地区拒绝与绑定漂移——它们走「换出口重试」，释放只会制造漂移</span></div>
+                        <div class="ops-kv"><span>回收</span><span>复检拿到 200 才重新分配 IP 并回到 L0 养号；TOS 不自动复检</span></div>
+                    </div>
+                </div>
+            </div>
+            <div id="warmupTab" class="tab-content">
+                <div class="warmup-page">
+                <section class="warmup-dashboard" aria-labelledby="antigravityWarmupTitle">
+                    <div class="warmup-heading">
+                        <h4 id="antigravityWarmupTitle">养号看板</h4>
+                        <button type="button" class="warmup-button" onclick="loadAntigravityWarmupOverview()">刷新养号状态</button>
+                    </div>
+                    <p id="antigravityWarmupSummary" class="warmup-summary" role="status">正在读取养号状态…</p>
+                    <p id="antigravityWarmupError" class="warmup-error" role="alert" hidden></p>
+                    <div id="antigravityWarmupAccounts"></div>
+                    <p class="warmup-help">在下方勾选账号，点击「批量开启养号」。养号使用真实业务流量，逐步提高并发、缩短请求间隔。</p>
+                    <details class="warmup-settings" id="antigravityWarmupSettings">
+                        <summary>养号设置</summary>
+                        <p class="warmup-help">默认参数用于首次开启养号；已有账号请在「管理」中调整。</p>
+                        <div id="antigravityWarmupDefaultsForm" class="warmup-config-grid"></div>
+                        <button type="button" class="warmup-button" onclick="saveAntigravityWarmupDefaults()">保存默认参数</button>
+                        <div id="antigravityWarmupIpGroups"></div>
+                    </details>
+                </section>
+                </div>
+            </div>
             <div id="model-statsTab" class="tab-content">
                 <header class="page-intro"><span class="module-eyebrow">ANALYTICS</span><h2>调用统计</h2><p>从调用量、成功率与耗时了解服务使用情况。</p></header>
                 <div class="status info" style="margin-bottom: 15px;">
@@ -3408,6 +3482,7 @@
 
     <!-- 引入公共JavaScript模块 -->
     <script src="./front/common.js?v=relay-observability-20261128"></script>
+    <script src="./front/antigravity_ops.js?v=agy-ops-20261130"></script>
 
     <script src="./front/config_ui.js?v=20261127-spacing"></script>
 </body>

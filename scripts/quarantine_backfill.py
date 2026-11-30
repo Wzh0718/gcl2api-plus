@@ -71,6 +71,9 @@ async def main() -> int:
 
     print(f"\n完成：{mode}")
     print(json.dumps({"count": len(results)}, ensure_ascii=False))
+    close = getattr(storage, "close", None)
+    if close is not None:
+        await close()
     return 0
 
 
