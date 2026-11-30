@@ -14,11 +14,14 @@ DEFAULT_WARMUP_CONFIG: dict[str, Any] = {
     "account_initial_concurrency": 1,
     "account_target_concurrency": 0,
     "account_initial_interval_ms": 1500,
-    "account_target_interval_ms": 80,
+    # 满档间隔必须不低于 pacing 的平均间隔（uniform(0,2s) 均值 1s）。
+    # 旧默认 80ms 会在 L3 被 pacing 完全掩盖：养号完成后等于取消限速，
+    # 只剩 pacing 那一层随机间隔，与养号「逐步推进到可控节奏」的目的相反。
+    "account_target_interval_ms": 1000,
     "ip_initial_concurrency": 1,
     "ip_target_concurrency": 1,
     "ip_initial_interval_ms": 1500,
-    "ip_target_interval_ms": 80,
+    "ip_target_interval_ms": 1000,
     "success_threshold": 10,
     "window_seconds": 1800,
     "max_level": 3,

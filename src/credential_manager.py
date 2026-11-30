@@ -162,6 +162,35 @@ def _remember_egress_country(credential_name: str, health: Any) -> None:
         pass
 
 
+_WARMUP_L0_CACHE: Dict[str, Tuple[bool, float]] = {}
+_WARMUP_L0_TTL_SECONDS = 30.0
+
+
+async def _is_warmup_level0(storage: Any, credential_name: str) -> bool:
+    """账号是否仍停在养号 L0（未坐满第一档）。
+
+    选号热路径上一次 SQLite 单行查询 + 30 秒缓存；查询失败按「不是 L0」处理，
+    宁可多用也不要把未知状态当成不可用。
+    """
+    if not credential_name:
+        return False
+    now = time.time()
+    cached = _WARMUP_L0_CACHE.get(credential_name)
+    if cached and cached[1] > now:
+        return cached[0]
+    try:
+        state = await storage._backend.get_antigravity_warmup(credential_name)
+    except Exception:  # noqa: BLE001 - selection must not fail on warmup lookup
+        return False
+    is_l0 = str((state or {}).get("status") or "") == "warming" and int(
+        (state or {}).get("level") or 0
+    ) < 1
+    if len(_WARMUP_L0_CACHE) > 4096:
+        _WARMUP_L0_CACHE.clear()
+    _WARMUP_L0_CACHE[credential_name] = (is_l0, now + _WARMUP_L0_TTL_SECONDS)
+    return is_l0
+
+
 class CredentialManager:
     """
     统一凭证管理器
@@ -302,6 +331,16 @@ class CredentialManager:
         max_retries = 3
         attempted_filenames: set[str] = set(exclude_filenames or set())
         preferred_result = None
+        l0_skipped: list[str] = []
+        exclude_l0 = False
+        if mode == "antigravity":
+            try:
+                from config import get_antigravity_warmup_exclude_l0
+
+                exclude_l0 = await get_antigravity_warmup_exclude_l0()
+            except Exception as exc:  # noqa: BLE001 - 配置读失败按关闭处理
+                log.debug(f"[WARMUP] 读取 L0 排除开关失败（按关闭处理）: {exc}")
+                exclude_l0 = False
 
         # quotaInfo 主动避让：额度快照低于阈值的账号本轮排除（在 429 之前换号）；
         # 若排除后无可用账号则回退为不避让（快照可能滞后，不宁可信其有）
@@ -353,6 +392,14 @@ class CredentialManager:
 
             # 如果没有可用凭证，直接返回None
             if not result:
+                if l0_skipped:
+                    # 排除 L0 之后一个可用号都没有：回退为不排除，重新选一次。
+                    log.info(
+                        f"[WARMUP] 排除 L0 后无可用账号，回退允许 L0（{len(l0_skipped)} 个）"
+                    )
+                    attempted_filenames.difference_update(l0_skipped)
+                    l0_skipped.clear()
+                    continue
                 if mode == "antigravity" and not selection_retry_at.get() and not selection_usage_resume_at.get():
                     selection_retry_at.set(time.time() + 5)
                 if attempt == 0:
@@ -361,6 +408,13 @@ class CredentialManager:
 
             filename, credential_data = result
             attempted_filenames.add(filename)
+
+            # L0 养号账号只在探针里用，不接真实业务（配置开关，默认关闭）。
+            # 排除到没有可用号时会回退（见下方 not result 分支），避免把池子判空。
+            if exclude_l0 and await _is_warmup_level0(self._storage_adapter, filename):
+                l0_skipped.append(filename)
+                log.debug(f"[WARMUP] 跳过 L0 养号账号: {filename}")
+                continue
 
             # Token 刷新检查
             if await self._should_refresh_token(credential_data, mode=mode):

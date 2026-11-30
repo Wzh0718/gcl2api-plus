@@ -96,8 +96,8 @@ async def test_caller_session_id_is_not_forwarded_across_accounts(monkeypatch):
     request = {'sessionId': 'caller-conversation', 'contents': [{'role': 'user', 'parts': [{'text': 'hello'}]}]}
     a, _ = await agy.wrap_cli_request(request, 'gemini-test', 'project', credential_key='a', skip_prompt_fusion=True)
     b, _ = await agy.wrap_cli_request(request, 'gemini-test', 'project', credential_key='b', skip_prompt_fusion=True)
-    assert a['request']['sessionId'] != b['request']['sessionId']
-    assert a['request']['sessionId'] != 'caller-conversation'
+    assert a['request']['session_id'] != b['request']['session_id']
+    assert a['request']['session_id'] != 'caller-conversation'
     assert request['sessionId'] == 'caller-conversation'
 
 
