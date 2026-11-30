@@ -87,7 +87,7 @@ def decision_for(account: WarmupState, ip_group: IpGroupBudget) -> WarmupDecisio
 
 - 配置和状态使用显式名称，不使用含义模糊的 `level`、`stage` 混称。
 - 状态变更必须原子化并持久化；内存只作缓存，不作为跨 Worker 事实来源。
-- 默认不开启养号，已有账号行为保持不变。
+- 存量账号默认不开启养号、行为保持不变；**新导入账号默认自动进入养号 L0**（`antigravity_warmup_auto_enroll_new_accounts`，默认 true，面板「养号设置」开关可控，env 可覆盖）。自动登记只对首次导入生效，重复导入不重置进度。
 - UI 配置校验与后端校验一致，非法参数不得进入数据库。
 
 ## Testing Strategy
