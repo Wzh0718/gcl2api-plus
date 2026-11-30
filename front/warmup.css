@@ -95,3 +95,103 @@
     background: var(--ui-accent-weak, #e8f0fe);
 }
 .warmup-chip:focus-visible { outline: 2px solid var(--ui-accent, #2764ce); outline-offset: 1px; }
+
+/* 「养号后多久封号」：一张图两组颜色（养过号 / 没养号），柱内按数量分段。 */
+.warmup-banage {
+    margin: 18px 0 0;
+    padding: 16px 18px 14px;
+    border: 1px solid var(--ui-border, #dbe3ed);
+    border-radius: 12px;
+    background: var(--ui-surface, #fff);
+}
+.warmup-banage-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-bottom: 14px; }
+.warmup-banage-head h5 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: .01em;
+    color: var(--ui-text, #202124);
+}
+.warmup-banage-legend { display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--ui-muted, #5f6b7d); }
+.warmup-banage-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.warmup-banage-legend i { width: 8px; height: 8px; border-radius: 50%; }
+.warmup-banage-meta {
+    margin-left: auto;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--ui-surface-alt, #f1f3f4);
+    font-size: 11.5px;
+    color: var(--ui-muted, #5f6b7d);
+    font-variant-numeric: tabular-nums;
+}
+.warmup-banage i.is-warmed { background: var(--ui-accent, #2764ce); }
+.warmup-banage i.is-never { background: #93a1b5; }
+
+/* 两张中位卡：先给结论，再看分布。 */
+.warmup-banage-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+.warmup-banage-stat {
+    padding: 10px 12px 11px 14px;
+    border: 1px solid var(--ui-border, #e5e9f0);
+    border-left: 3px solid var(--ui-accent, #2764ce);
+    border-radius: 10px;
+    background: #fafbfd;
+}
+.warmup-banage-stat:nth-child(2) { border-left-color: #93a1b5; }
+.warmup-banage-stat .k { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ui-muted, #5f6b7d); }
+.warmup-banage-stat .k i { width: 8px; height: 8px; border-radius: 50%; }
+.warmup-banage-stat .v {
+    display: flex;
+    align-items: baseline;
+    gap: 3px;
+    margin-top: 5px;
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.15;
+    color: var(--ui-text, #202124);
+    font-variant-numeric: tabular-nums;
+}
+.warmup-banage-stat .v small { font-size: 12px; font-weight: 500; color: var(--ui-muted, #5f6b7d); }
+.warmup-banage-stat .n { margin-top: 3px; font-size: 11.5px; color: #80868b; }
+
+.warmup-banage-row {
+    display: grid;
+    grid-template-columns: 92px minmax(0, 1fr) 54px;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 6px;
+    border-radius: 6px;
+}
+.warmup-banage-row:hover { background: #f6f8fb; }
+.warmup-banage-row.is-empty { opacity: .45; }
+.warmup-banage-label { font-size: 12px; color: #5f6368; }
+.warmup-banage-track {
+    display: flex;
+    height: 12px;
+    border-radius: 4px;
+    background: #eef1f5;
+    box-shadow: inset 0 0 0 1px rgba(15, 40, 80, .05);
+    overflow: hidden;
+}
+.warmup-banage-track i { display: block; height: 100%; }
+.warmup-banage-counts { display: flex; justify-content: flex-end; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.warmup-banage-counts b { min-width: 16px; text-align: right; font-weight: 600; }
+.warmup-banage-counts b.is-warmed { color: var(--ui-accent, #2764ce); }
+.warmup-banage-counts b.is-never { color: #6f7d90; }
+.warmup-banage-counts b.is-zero { color: #c2c8d0; font-weight: 500; }
+
+.warmup-banage-note {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 12px 0 0;
+    font-size: 11.5px;
+    line-height: 1.7;
+    color: #80868b;
+}
+
+@media (max-width: 700px) {
+    .warmup-banage { padding: 14px 12px 12px; }
+    .warmup-banage-stats { gap: 8px; }
+    .warmup-banage-stat .v { font-size: 19px; }
+    .warmup-banage-row { grid-template-columns: 78px minmax(0, 1fr) 48px; gap: 8px; padding: 4px 2px; }
+}

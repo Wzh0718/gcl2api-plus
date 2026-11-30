@@ -2546,6 +2546,69 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
             )
         return items
 
+    async def antigravity_ban_age_samples(self, limit: int = 5000) -> Dict[str, Any]:
+        """「养号后多久封号」的样本：导入时间、首次 403 时刻，以及是否养过号。
+
+        口径是账号生命周期而不是当前隔离池——已复检解禁、已恢复轮转的账号
+        仍然计入，否则直方图会随复检结果漂移，看不出真实的寿命分布。
+
+        `warmed` 用来把「养过号」和「没养号」分成两组对照：只要进过养号梯子
+        （有 warmup 行且升过档 / 有过本档成功 / 状态离开 off）就算养过号，
+        中途 cancel 的也算，因为它确实吃了养号期；**没养号**是其余账号。
+        同时回报缺 `first_403_at` 的 403 历史账号数，供面板标注覆盖率。
+        """
+        self._ensure_initialized()
+        async with sqlite_connect(self._db_path, single_select=True) as db:
+            async with db.execute("""
+                SELECT a.created_at, h.first_403_at,
+                       CASE WHEN w.credential_name IS NULL THEN 0 ELSE 1 END
+                FROM antigravity_credentials a
+                JOIN antigravity_account_health h ON h.credential_name = a.filename
+                LEFT JOIN antigravity_warmup_accounts w
+                       ON w.credential_name = a.filename
+                      AND (
+                            w.level > 0
+                         OR w.success_count > 0
+                         OR w.status <> 'off'
+                      )
+                WHERE COALESCE(h.first_403_at, 0) > 0
+                ORDER BY h.first_403_at DESC
+                LIMIT ?
+            """, (int(limit),)) as cursor:
+                rows = await cursor.fetchall()
+            async with db.execute("""
+                SELECT COUNT(*),
+                       COALESCE(SUM(CASE WHEN w.credential_name IS NULL THEN 0 ELSE 1 END), 0)
+                FROM antigravity_credentials a
+                LEFT JOIN antigravity_account_health h ON h.credential_name = a.filename
+                LEFT JOIN antigravity_warmup_accounts w
+                       ON w.credential_name = a.filename
+                      AND (
+                            w.level > 0
+                         OR w.success_count > 0
+                         OR w.status <> 'off'
+                      )
+                WHERE COALESCE(h.first_403_at, 0) <= 0
+                  AND (
+                        COALESCE(h.last_403_at, 0) > 0
+                     OR COALESCE(a.error_codes, '') LIKE '%403%'
+                  )
+            """) as cursor:
+                missing_row = await cursor.fetchone()
+        missing_total, missing_warmed = missing_row or (0, 0)
+        return {
+            "samples": [
+                {
+                    "created_at": float(created_at or 0),
+                    "first_403_at": float(banned_at or 0),
+                    "warmed": bool(warmed),
+                }
+                for created_at, banned_at, warmed in rows
+            ],
+            "missing": int(missing_total or 0),
+            "missing_warmed": int(missing_warmed or 0),
+        }
+
     async def account_timeline(self, filename: str, limit: int = 50) -> List[Dict[str, Any]]:
         """Merge the durable timestamps we have for one account into event rows."""
         self._ensure_initialized()
