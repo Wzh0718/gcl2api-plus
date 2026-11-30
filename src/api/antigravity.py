@@ -504,10 +504,15 @@ async def wrap_cli_request(
     state = await _get_session_state(inner, model, credential_key)
 
     if not is_image_request:
-        # Agent 请求沿用 hub 会话字段；原生图片请求不携带这些字段。
-        # Caller sessionId selects the local conversation; the upstream sessionId
-        # identifies the account installation and must not pass through caller input.
-        inner["sessionId"] = state.session_id
+        # Agent 请求沿用 CLI 会话字段；原生图片请求不携带这些字段。
+        # 出站字段名必须是 snake_case 的 session_id：官方 CLI 1.5.20 与 hub 2.35.2
+        # 二进制里 `session_id` 分别出现 57/49 次，`sessionId` 均为 0 次（Go 结构体
+        # tag 与 protobuf json 名一致）。
+        # 入站的 sessionId 是调用方的会话键，只用于本地会话复用，必须剔除——
+        # wrap_cli_request 开头的 dict(gemini_request) 会把它原样带进来。
+        inner.pop("sessionId", None)
+        inner.pop("session_id", None)
+        inner["session_id"] = state.session_id
         inner["labels"] = _build_labels(model, state)
 
         # generationConfig 默认值按模型目录补齐，对齐真实 agent 请求
