@@ -78,6 +78,18 @@ def _prepare_credentials_data(credentials: Credentials, project_id: str, mode: s
             expiry_utc = credentials.expires_at
         creds_data["expiry"] = expiry_utc.isoformat()
 
+    # 标记项目来源：授权流程拿不到项目时会回落写死的 DEFAULT_PROJECT_ID，那种
+    # 凭证的 project_id 不属于该账号，请求必然被上游拒绝。标记出来便于面板筛选，
+    # 也便于请求路径区分「可补齐」与「写死兜底」。
+    if project_id == DEFAULT_PROJECT_ID:
+        creds_data["project_source"] = "default"
+        log.warning(
+            "凭证使用了写死的默认 project_id "
+            f"{DEFAULT_PROJECT_ID}：该账号可能没有可用项目，首次请求前请重新获取项目"
+        )
+    elif project_id:
+        creds_data["project_source"] = "detected"
+
     return creds_data
 
 

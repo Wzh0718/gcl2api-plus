@@ -5,6 +5,8 @@ import json
 import time
 from typing import Any, Mapping, Optional, Tuple
 
+from log import log
+
 from src.antigravity_error_classifier import classify_antigravity_403
 from src.httpx_client import get_async, post_async
 from src.egress_probe import observe_egress
@@ -111,6 +113,40 @@ def _safe_reason(response: Any, payload: Any) -> str:
     else:
         value = str(getattr(response, "text", "") or "")
     return value[:1000]
+
+
+def _project_drift_note(
+    credential_name: str,
+    credential_data: Optional[Mapping[str, Any]],
+    upstream_project: Any,
+) -> str:
+    """比对凭证 project_id 与上游 cloudaicompanionProject，返回可入库的标记。
+
+    三类结论：
+    - ``project_missing``：凭证没写 project_id（请求路径会尝试补齐）；
+    - ``project_default``：凭证用的是授权流程写死的兜底项目，不属于该账号；
+    - ``project_drift``：凭证有值但与上游不一致（可能账号侧换过项目，也可能是
+      人工指定，因此只标记不改写）。
+    """
+    if not isinstance(upstream_project, str) or not upstream_project.strip():
+        return ""
+    upstream = upstream_project.strip()
+    data = credential_data or {}
+    stored = str(data.get("project_id") or "").strip()
+    source = str(data.get("project_source") or "")
+    if stored == upstream and source != "default":
+        return ""
+
+    from src.antigravity_project_backfill import DEFAULT_PROJECT_ID
+
+    if not stored:
+        note = f"project_missing: upstream={upstream}"
+    elif source == "default" or stored == DEFAULT_PROJECT_ID:
+        note = f"project_default: stored={stored} upstream={upstream}"
+    else:
+        note = f"project_drift: stored={stored} upstream={upstream}"
+    log.warning(f"[HEALTH] credential={credential_name} {note}")
+    return note
 
 
 class GuardedHealthStorage:
@@ -258,6 +294,7 @@ async def check_antigravity_account_health(
         payload = _response_payload(response)
         reason = _safe_reason(response, payload)
         decision = classify_antigravity_403(reason)
+        drift_note = ""
 
         if response.status_code == 200 and isinstance(payload, Mapping):
             # 按官方客户端环境形状补发 fetchUserInfo / listExperiments（低频检查路径）
@@ -268,6 +305,9 @@ async def check_antigravity_account_health(
 
             await warm_antigravity_environment(
                 api_base_url, headers, warmup_project, proxy_url=proxy_url
+            )
+            drift_note = _project_drift_note(
+                credential_name, credential_data, warmup_project
             )
 
         if decision.category == "geo_blocked":
@@ -287,7 +327,9 @@ async def check_antigravity_account_health(
             egress_country=egress_country,
             binding_status="healthy",
             eligibility_status=eligibility_status,
-            eligibility_reason=reason,
+            eligibility_reason=(
+                f"{reason} | {drift_note}" if drift_note else reason
+            )[:1000],
             eligibility_checked_at=timestamp,
         )
     except Exception as exc:
