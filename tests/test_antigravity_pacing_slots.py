@@ -163,6 +163,9 @@ async def test_account_usage_shared_across_keys_and_streaming(monkeypatch, tmp_p
     storage = storage_adapter.StorageAdapter()
     await storage.initialize()
     assert await storage.store_credential(*cred, mode="antigravity")
+    # 新导入账号会被强制登记成养号 L0（并发 1 / 30s 间隔 + 60 次小时预算），
+    # 本用例要验证的是「账号级用量限流」，先把养号标记为完成，回到正常轮转。
+    await storage._backend.set_antigravity_warmup([cred[0]], "complete")
     monkeypatch.setattr(storage_adapter, "_storage_adapter", storage)
     monkeypatch.setattr(storage, "get_api_key_record", lambda key: _awaitable({}))
     monkeypatch.setattr(config, "_config_initialized", True)

@@ -55,13 +55,9 @@ _EXCLUSIVE_PROBE_FAILURE = """(h.eligibility_status = 'geo_blocked' OR (
 # 唯一给出（账号级 5xx 取配置，侧车合成 502 只压一跳）。存储层只负责把给定的
 # 窗口写进 ``transient_hold_until``，不再自行做阶梯试探或改档，避免同一个故障
 # 被链路层和存储层按两套口径处置。
-# 5xx 冷却到期后的养号参数：并发 1、间隔 5s、每 5 次成功升一级
-POST_5XX_WARMUP_CONFIG = {
-    "account_initial_concurrency": 1,
-    "account_initial_interval_ms": 5000,
-    "success_threshold": 5,
-    "max_level": 3,
-}
+# 5xx 冷却（``transient_hold_until``）只负责「停跑一段」，到期直接回到轮转。
+# 2026-12-01 起不再保留「5xx 到期 → 转养号」的档位常量：养号只服务于
+# **新导入账号**，见 ``_force_warmup_for_new_credential``。
 ROUTING_WINDOW_SECONDS = 60
 PROXY_EXPIRY_LEAD_SECONDS = 24 * 3600
 
@@ -1763,12 +1759,42 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                                              json.loads(existing[6]) if existing else None,
                                              persisted_credential_data)
                 await db.commit()
-                log.debug(f"Stored credential: {filename} (mode={mode})")
-                return True
+                created_new = bool(not existing and mode == "antigravity")
 
         except Exception as e:
             log.error(f"Error storing credential {filename}: {e}")
             return False
+
+        if created_new:
+            await self._force_warmup_for_new_credential(filename)
+        log.debug(f"Stored credential: {filename} (mode={mode})")
+        return True
+
+    async def _force_warmup_for_new_credential(self, filename: str) -> None:
+        """新导入账号强制进入养号梯子（头 ramp_hours 小时低量）。
+
+        生产事故：12-01 那批号导入 3 分钟后就以 242 次/小时满载，51 分钟后整批
+        403 TOS，且 `antigravity_warmup_accounts` 里没有它们任何一行；活下来的
+        11-20 批 16/17 个号都进过梯子。所以这里**不看开关**：只要是通过凭证写入
+        路径新增的 antigravity 账号（面板上传 / OAuth 授权 / 导入队列），一律进
+        level 0，并把小时预算压到 ``NEW_ACCOUNT_WARMUP_CONFIG["hourly_cap"]``。
+        失败只记日志：养号登记不该让「导入账号」这个动作整体失败。
+        """
+        try:
+            from src.antigravity_dynamic_warmup import NEW_ACCOUNT_WARMUP_CONFIG
+
+            result = await self.set_antigravity_warmup(
+                [filename], "start", config=dict(NEW_ACCOUNT_WARMUP_CONFIG)
+            )
+            state = (result or {}).get(os.path.basename(filename)) or {}
+            log.warning(
+                f"[WARMUP] 新账号 {filename} 已强制进入养号 level 0"
+                f"（{NEW_ACCOUNT_WARMUP_CONFIG['hourly_cap']} 次/小时，"
+                f"{NEW_ACCOUNT_WARMUP_CONFIG['ramp_hours']} 小时内渐进放量，"
+                f"changed={state.get('changed')}）"
+            )
+        except Exception as exc:  # noqa: BLE001 - 登记失败不阻塞导入
+            log.warning(f"[WARMUP] 新账号 {filename} 登记养号失败: {type(exc).__name__}: {exc}")
 
     async def acquire_refresh_lease(self, filename, owner, mode="geminicli", *, ttl=60):
         """Return acquired/busy/cooldown using the database clock and one writer transaction."""
@@ -2567,9 +2593,26 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
             "total": len(nodes),
         }
 
-    async def list_quarantine_accounts(self, limit: int = 500) -> List[Dict[str, Any]]:
-        """Disabled accounts that were taken out by a 403, with their exit state."""
+    async def list_quarantine_accounts(
+        self, limit: int = 500, *, usage_days: int = 7
+    ) -> List[Dict[str, Any]]:
+        """Disabled accounts that were taken out by a 403, with their exit state.
+
+        `call_count` 是公平轮转的分发计数：新号导入时会被追平到
+        `池前沿 - FAIR_ROUTING_CATCHUP_WINDOW`，所以它对「这个号到底用了多少」
+        没有解释力（同一个批次导入的号拿到的值完全相同）。
+        真正可读的用量口径取 ``billing_daily`` 的近 `usage_days` 天聚合，
+        随行返回 `calls_7d` / `tokens_7d`；调用方不要再拿 call_count 当用量看。
+        """
         self._ensure_initialized()
+        # 用量取 billing_daily（按 日 × 账号 × 模型 预聚合，几千行）；直查
+        # call_records 近 7 天要扫 38 万行（生产实测 340ms+），面板每次打开都付
+        # 这个代价不值得。两条写入路径实测差异 <0.1%，见
+        # reports/tos-403-vs-callcount-2026-12-01.md。
+        usage_cutoff = (
+            datetime.now(ZoneInfo("Asia/Shanghai")).date()
+            - timedelta(days=max(int(usage_days), 1) - 1)
+        ).isoformat()
         async with sqlite_connect(self._db_path, single_select=True) as db:
             async with db.execute("""
                 SELECT a.filename, a.user_email, a.error_codes, a.call_count,
@@ -2593,9 +2636,22 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                 SELECT egress_ip, expires_at, reason FROM antigravity_egress_reservations
             """) as cursor:
                 res_rows = await cursor.fetchall()
+            async with db.execute("""
+                SELECT credential_name,
+                       COALESCE(SUM(success_count + failed_count), 0),
+                       COALESCE(SUM(total_tokens), 0)
+                FROM billing_daily
+                WHERE billing_date >= ?
+                GROUP BY credential_name
+            """, (usage_cutoff,)) as cursor:
+                usage_rows = await cursor.fetchall()
         res = {
             ip: {"expires_at": float(exp or 0), "reason": reason}
             for ip, exp, reason in res_rows
+        }
+        usage = {
+            name: (int(calls or 0), int(tokens or 0))
+            for name, calls, tokens in usage_rows
         }
         items = []
         for (
@@ -2603,12 +2659,17 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
             category, last_403_at, egress_ip, binding_status, node_id, first_403_at,
         ) in rows:
             reservation = res.get(egress_ip or "")
+            used_calls, used_tokens = usage.get(filename, (0, 0))
             items.append(
                 {
                     "credential": filename,
                     "email": email or "",
                     "error_codes": codes or "",
+                    # 轮转计数（含导入时的池前沿追平），不是用量。
                     "call_count": int(calls or 0),
+                    "calls_7d": used_calls,
+                    "tokens_7d": used_tokens,
+                    "usage_days": int(usage_days),
                     "created_at": float(created_at or 0),
                     "disabled_at": float(updated_at or 0),
                     "category": category,
@@ -2631,9 +2692,10 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
         口径是账号生命周期而不是当前隔离池——已复检解禁、已恢复轮转的账号
         仍然计入，否则直方图会随复检结果漂移，看不出真实的寿命分布。
 
-        `warmed` 用来把「养过号」和「没养号」分成两组对照：只要进过养号梯子
-        （有 warmup 行且升过档 / 有过本档成功 / 状态离开 off）就算养过号，
-        中途 cancel 的也算，因为它确实吃了养号期；**没养号**是其余账号。
+        `warmed` 用来把「养过号」和「没养号」分成两组对照：判定看**是否真的走过
+        阶梯**（升过档或有过本档成功），而不是「有没有 warmup 行/状态是否离开 off」——
+        2026-12-01 起新号导入即强制登记 L0，按后者判会让所有号都算养过号，
+        对照组直接消失。中途 cancel 但已经升过档的仍算养过号，因为它确实吃了养号期。
         同时回报缺 `first_403_at` 的 403 历史账号数，供面板标注覆盖率。
         """
         self._ensure_initialized()
@@ -2648,7 +2710,6 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                       AND (
                             w.level > 0
                          OR w.success_count > 0
-                         OR w.status <> 'off'
                       )
                 WHERE COALESCE(h.first_403_at, 0) > 0
                 ORDER BY h.first_403_at DESC
@@ -2665,7 +2726,6 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                       AND (
                             w.level > 0
                          OR w.success_count > 0
-                         OR w.status <> 'off'
                       )
                 WHERE COALESCE(h.first_403_at, 0) <= 0
                   AND (
@@ -6380,15 +6440,19 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
             log.error(f"Error recording success for {filename}: {e}")
 
     async def recover_expired_transient_holds(self) -> list[str]:
-        """冷却到期的账号转入养号（低并发）状态，返回本次转入的账号。
+        """冷却到期的账号直接回到轮转，返回本次解除的账号。
 
-        5xx 冷却半天的目的不是「歇够了就满速」，而是给账号一次重新起步的
-        机会：到期后进入 warmup level 0（初始并发 1、初始间隔 5s），
-        按 success_threshold 次成功逐级放量；过程中再出 5xx 会重新进冷却。
+        2026-12-01 起**取消**「5xx 冷却到期 → 转入养号 level 0」这一步：
+
+        - 5xx 冷却（默认 12h）本身就是给账号的休息窗口，到期即回到正常轮转；
+        - 旧逻辑把每一个吃过 5xx 的号都按到 warmup level 0，等于让「上游抖动」
+          变成「账号被降速」，同时污染养号看板的档位分布；
+        - 真正需要低量起步的是**新导入的账号**，那条路径已改为导入时强制进养号
+          （``_force_warmup_for_new_credential``），与 5xx 无关。
 
         判定只看冷却窗口本身，不看 ``transient_error_count``：窗口内的任何一次
         成功（例如面板「消息测试」）都会把计数清零，若以计数为前提，到期时
-        就匹配不到这些账号，窗口残留而 warmup 不启动，账号直接满速回到轮转。
+        就匹配不到这些账号，窗口残留、账号一直卡在冷却里。
         """
         self._ensure_initialized()
         now = time.time()
@@ -6421,14 +6485,9 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
         except Exception as exc:  # noqa: BLE001 - 恢复流程不得影响选号
             log.warning(f"[ANTIGRAVITY TRANSIENT] 冷却到期迁移失败: {type(exc).__name__}: {exc}")
             return []
-        try:
-            await self.set_antigravity_warmup(names, "start", config=POST_5XX_WARMUP_CONFIG)
-        except Exception as exc:  # noqa: BLE001
-            log.warning(f"[ANTIGRAVITY TRANSIENT] 转入养号失败: {type(exc).__name__}: {exc}")
-        else:
-            log.warning(
-                f"[ANTIGRAVITY TRANSIENT] {len(names)} 个账号冷却到期，转入养号 level 0（并发 1 / 间隔 5s）"
-            )
+        log.warning(
+            f"[ANTIGRAVITY TRANSIENT] {len(names)} 个账号 5xx 冷却到期，直接回到轮转（不再转养号）"
+        )
         return names
 
     async def demote_antigravity_rotation(self, filename: str, steps: int = 2) -> int:
