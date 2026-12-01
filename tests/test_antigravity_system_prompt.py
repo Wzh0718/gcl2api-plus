@@ -52,7 +52,8 @@ async def test_legacy_claude_aliases_still_normalize(alias, execution):
 
 
 @pytest.mark.parametrize('inject,as_user', [(False, False), (True, False), (False, True), (True, True)])
-async def test_role_options_preserve_guidance_and_tool_history(inject, as_user):
+async def test_role_options_preserve_guidance_and_tool_history(inject, as_user, monkeypatch):
+    monkeypatch.setenv('ANTIGRAVITY_CHANNEL', 'hub')
     config._config_cache.update(antigravity_system_prompt_enabled=inject, antigravity_system_as_user_enabled=as_user,
                                antigravity_system_obfuscation_mode='off')
     req = request()
@@ -256,6 +257,7 @@ async def test_legacy_text_obfuscation_keeps_gateway_prefix(key):
 @pytest.mark.parametrize('legacy_full_prompt', ['0', '1'])
 async def test_default_switches_on_official_agy_baseline(monkeypatch, legacy_full_prompt):
     monkeypatch.setenv('ANTIGRAVITY_FULL_PROMPT_BASELINE', legacy_full_prompt)
+    monkeypatch.setenv('ANTIGRAVITY_CHANNEL', 'hub')
     from src.converter.antigravity_system_prompt import (
         BRIDGE,
         DEFAULT_PROMPT_VERSION,

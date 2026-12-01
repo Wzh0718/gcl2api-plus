@@ -1094,12 +1094,24 @@ async def normalize_gemini_request(
     else:
         result["safetySettings"] = DEFAULT_SAFETY_SETTINGS
 
-    # 2. 参数范围限制
+    # 2. 参数范围限制（对齐 agy CLI 1.5.20 实抓）
+    # 实抓 v1internal:streamGenerateContent 的 generationConfig 为
+    #   {"maxOutputTokens": 262144, "thinkingConfig": {"includeThoughts": true,
+    #     "thinkingLevel": "LOW"}}
+    # 即：只发 maxOutputTokens 与 thinkingConfig，不发 topK/temperature/candidateCount。
+    # 旧实现无条件写死 64000 与 topK=64，会让号池里每个请求的这两个字段完全一致，
+    # 而且 64000 与模型目录（2.5-flash-lite=65535）互相矛盾。
     if generation_config:
-        # 强制设置 maxOutputTokens 为 64000
-        generation_config["maxOutputTokens"] = 64000
-        # 强制设置 topK 为 64
-        generation_config["topK"] = 64
+        try:
+            from src.antigravity_model_catalog import get_model_info
+
+            cap = (get_model_info(model) or {}).get("max_output_tokens")
+            if cap:
+                generation_config["maxOutputTokens"] = int(cap)
+        except Exception:  # noqa: BLE001 - 目录缺失时保留客户端原值
+            pass
+        # CLI 不下发 topK；保留会把我们与官方二进制区分开。
+        generation_config.pop("topK", None)
 
     if "contents" in result:
         cleaned_contents = []

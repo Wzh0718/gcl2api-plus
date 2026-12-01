@@ -94,12 +94,14 @@ async def test_agent_wrapper_matches_hub_envelope():
     assert "enabledCreditTypes" not in payload
     assert "toolConfig" not in payload["request"]
     labels = payload["request"]["labels"]
-    # 2.35.2/1.5.20 二进制里只剩这 5 个键（strings 精确匹配）；
-    # root_cascade_id 与三个 used_* 已从官方客户端移除。
+    # 2026-12-01 对 agy CLI 1.5.20 的 mitm 实抓：9 个业务键 + trajectory_source。
     assert set(labels.keys()) == {
-        "cascade_id", "request_id", "trajectory_id",
-        "last_step_index", "model_enum",
+        "cascade_id", "root_cascade_id", "request_id", "trajectory_id",
+        "trajectory_source", "last_step_index", "model_enum",
+        "used_claude", "used_claude_conservative", "used_non_gemini_model",
     }
+    assert labels["trajectory_source"] == "CORTEX_TRAJECTORY_SOURCE_CLI"
+    assert labels["root_cascade_id"] == "conv"
     assert labels["cascade_id"] == "conv"
     assert labels["request_id"] == "traj-0"
     assert labels["model_enum"] == "MODEL_PLACEHOLDER_M318"
