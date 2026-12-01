@@ -5761,7 +5761,7 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
             error_code_filter: 错误码筛选（格式如"400"或"403"，筛选包含该错误码的凭证）
             cooldown_filter: 冷却状态筛选（"in_cooldown"=冷却中, "no_cooldown"=未冷却）
             preview_filter: Preview筛选（"preview"=支持preview, "no_preview"=不支持preview，仅geminicli模式有效）
-            tier_filter: tier筛选（"free", "pro", "ultra"）
+            tier_filter: tier筛选（"free", "plus", "pro", "ultra"）
 
         Returns:
             包含 items（凭证列表）、total（总数）、offset、limit 的字典
@@ -5929,7 +5929,7 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                                     continue
 
                         # 应用tier筛选
-                        if tier_filter and tier_filter in ("free", "pro", "ultra"):
+                        if tier_filter and tier_filter in ("free", "plus", "pro", "ultra"):
                             if summary["tier"] != tier_filter:
                                 continue
 

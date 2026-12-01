@@ -4093,9 +4093,16 @@ async def fetch_quota_info(
 # "Free users and Google AI Plus users receive the minimum base limits"。
 # 也就是说这是免费档的正式档位名，不是「刚刚被降档」的事件标记——任何没有
 # Google AI Pro 订阅的账号都会返回它，把它直接当降档会让所有免费号集体告警。
+#
+# 2026-12-01 生产实测（47.88.89.58）：Google AI Plus 订阅同样复用
+# name="Antigravity Starter Quota"，只把 id 换成 "g1-plus-tier"。名字里没有
+# pro/ultra 字样，若只按名字归类会把付费的 Plus 账号打成 free，所以 id 表
+# 必须先命中；plus 是和 pro/ultra 同级的付费档。
 # IDs from loadCodeAssist.paidTier. standard-tier has a different meaning in currentTier.
 ANTIGRAVITY_PAID_TIER_KINDS = {
     "free-tier": "free",
+    "g1-free-tier": "free",
+    "g1-plus-tier": "paid",
     "g1-pro-tier": "paid",
     "helium-tier": "paid",
     "standard-tier": "paid",
@@ -4105,7 +4112,7 @@ ANTIGRAVITY_PAID_TIER_KINDS = {
 # 注意：tier 列在 sqlite/psql/mongo 三套存储里都是 DEFAULT 'pro'，导入期未能
 # 判定档位时也会落 pro。因此它不能当作「该账号曾经有付费订阅」的证据，只能
 # 用来提示「库内快照与实时档位不一致」。
-ANTIGRAVITY_PAID_TIER_VALUES = frozenset({"pro", "ultra"})
+ANTIGRAVITY_PAID_TIER_VALUES = frozenset({"plus", "pro", "ultra"})
 
 
 def classify_paid_tier(tier_id: Any, tier_name: Any) -> str:
@@ -4114,6 +4121,9 @@ def classify_paid_tier(tier_id: Any, tier_name: Any) -> str:
     paidTier 反映账号的订阅商品，与 currentTier（Antigravity 生效档）不是
     同一层字段：实测付费账号返回 paidTier=g1-pro-tier 时 currentTier 仍可能
     是 free-tier。因此判据以 id 优先、name 兜底，且先判免费档再判付费档。
+
+    Google AI Plus（id=g1-plus-tier）与免费档共用 name="Antigravity Starter
+    Quota"，所以 id 不在表内时不能只看名字；"plus" 词面同样按付费处理。
     """
     product_id = str(tier_id or "").strip().lower()
     if product_id in ANTIGRAVITY_PAID_TIER_KINDS:
@@ -4122,7 +4132,7 @@ def classify_paid_tier(tier_id: Any, tier_name: Any) -> str:
         words = str(label or "").lower().replace("-", " ").split()
         if "starter quota" in " ".join(words) or words == ["free", "tier"]:
             return "free"
-        if "pro" in words or "ultra" in words:
+        if "pro" in words or "ultra" in words or "plus" in words:
             return "paid"
     return "unknown"
 
