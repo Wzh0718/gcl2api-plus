@@ -2,7 +2,7 @@
  * 数据来自 GET ./antigravity/ip-pool、./antigravity/quarantine。
  * 只读渲染：动作按钮复用既有账号动作，不在这里发明新的写入接口。 */
 
-window.AgyOps = window.AgyOps || { ipPool: null, quarantine: null };
+window.AgyOps = window.AgyOps || { ipPool: null, quarantine: null, poolSelection: new Set() };
 
 function agyOpsEsc(value) {
     return String(value == null ? '' : value)
@@ -101,8 +101,15 @@ function renderIpPoolTable() {
         host.innerHTML = '<div class="ops-empty">没有匹配的节点</div>';
         return;
     }
+    const picked = AgyOps.poolSelection || new Set();
+    const reservedRows = rows.filter((n) => n.state === 'reserved' && n.egress_ip);
+    const allPicked = reservedRows.length > 0 && reservedRows.every((n) => picked.has(n.egress_ip));
     const body = rows.map((n) => {
         const [label, cls] = AGY_OPS_STATE_LABEL[n.state] || ['—', 'n'];
+        const pick = n.state === 'reserved' && n.egress_ip
+            ? `<input type="checkbox" class="ip-pool-pick" data-ip="${agyOpsEsc(n.egress_ip)}"`
+              + `${picked.has(n.egress_ip) ? ' checked' : ''} onchange="toggleIpPoolRow(this)">`
+            : '';
         const expiry = n.expires_at ? agyOpsTime(n.expires_at) : '—';
         const expiryCell = n.state === 'expired'
             ? `<span style="color:#c5221f">${agyOpsTime(n.expires_at)}</span>` : expiry;
@@ -110,6 +117,7 @@ function renderIpPoolTable() {
             ? `<div class="file">保留至 ${agyOpsTime(n.reservation.expires_at)}</div>` : '';
         const node = n.egress_ip || '(未解析)';
         return `<tr>
+            <td>${pick}</td>
             <td>${agyOpsEsc(n.name || '#' + n.id)}</td>
             <td class="mono">${agyOpsEsc(node)}</td>
             <td><span class="ops-pill ${cls}">${label}</span>${reservation}</td>
@@ -119,9 +127,79 @@ function renderIpPoolTable() {
         </tr>`;
     }).join('');
     host.innerHTML = `<table class="ops-table"><thead><tr>
+        <th style="width:28px"><input type="checkbox"${allPicked ? ' checked' : ''} onchange="toggleIpPoolSelectAll(this.checked)"></th>
         <th>节点</th><th>出口 IP</th><th>状态</th><th>绑定账号</th><th>失败次数</th><th>到期</th>
     </tr></thead><tbody>${body}</tbody></table>`;
+    updateIpPoolReleaseLabel();
     void host;
+}
+
+/* ---------------- 保留期批量释放 ---------------- */
+
+function ipPoolVisibleRows() {
+    const data = AgyOps.ipPool;
+    if (!data) return [];
+    const term = (document.getElementById('ipPoolSearch')?.value || '').trim().toLowerCase();
+    const stateFilter = document.getElementById('ipPoolStateFilter')?.value || '';
+    return (data.nodes || []).filter((n) => {
+        if (stateFilter && n.state !== stateFilter) return false;
+        if (!term) return true;
+        return [n.egress_ip, n.name, n.email, n.credential].join(' ').toLowerCase().includes(term);
+    });
+}
+
+function toggleIpPoolRow(input) {
+    const ip = input?.dataset?.ip;
+    if (!ip) return;
+    const picked = AgyOps.poolSelection;
+    if (input.checked) picked.add(ip); else picked.delete(ip);
+    updateIpPoolReleaseLabel();
+}
+
+function toggleIpPoolSelectAll(checked) {
+    const picked = AgyOps.poolSelection;
+    ipPoolVisibleRows()
+        .filter((n) => n.state === 'reserved' && n.egress_ip)
+        .forEach((n) => { if (checked) picked.add(n.egress_ip); else picked.delete(n.egress_ip); });
+    renderIpPoolTable();
+}
+
+function updateIpPoolReleaseLabel() {
+    const button = document.getElementById('ipPoolReleaseBtn');
+    if (!button) return;
+    const count = AgyOps.poolSelection ? AgyOps.poolSelection.size : 0;
+    button.textContent = count ? `释放勾选的保留期（${count}）` : '释放勾选的保留期';
+    button.disabled = count === 0;
+}
+
+async function releaseSelectedIpPool() {
+    const picked = AgyOps.poolSelection;
+    const ips = picked ? Array.from(picked) : [];
+    if (!ips.length) {
+        if (typeof showToast === 'function') showToast('先勾选要释放的保留期', 'error');
+        return;
+    }
+    const ok = window.confirm(
+        `确认释放 ${ips.length} 个出口的保留期？\n释放后这些 IP 会立刻参与新号导入分配，保留期记录保留。`,
+    );
+    if (!ok) return;
+    const button = document.getElementById('ipPoolReleaseBtn');
+    if (button) button.disabled = true;
+    try {
+        const response = await fetch('./antigravity/ip-pool/release-reservations', {
+            method: 'POST',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ egress_ips: ips }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || '释放失败');
+        picked.clear();
+        if (typeof showToast === 'function') showToast(`已释放 ${data.released} 个出口的保留期`, 'success');
+        await loadIpPool(false);
+    } catch (err) {
+        if (typeof showToast === 'function') showToast(String(err.message || err), 'error');
+        if (button) button.disabled = false;
+    }
 }
 
 /* ---------------- 隔离池 ---------------- */

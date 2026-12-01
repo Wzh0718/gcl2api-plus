@@ -111,6 +111,7 @@ class StorageBackend(Protocol):
     async def recover_expired_transient_holds(self) -> list[str]: ...
     async def detach_antigravity_egress(self, filename: str, cooldown_seconds: int = 300) -> Dict[str, Any]: ...
     async def reserve_antigravity_egress(self, credential_name: str, egress_ip: str, reason: str = "account_deleted", *, expires_at: Optional[float] = None) -> float: ...
+    async def release_antigravity_egress_reservations(self, *, egress_ips: Optional[List[str]] = None, reasons: Optional[List[str]] = None, release_all: bool = False, now: Optional[float] = None) -> List[Dict[str, Any]]: ...
     async def proxy_pool_overview(self) -> Dict[str, Any]: ...
     async def list_quarantine_accounts(self, limit: int = 500) -> List[Dict[str, Any]]: ...
     async def antigravity_ban_age_samples(self, limit: int = 5000) -> Dict[str, Any]: ...
@@ -394,6 +395,17 @@ class StorageAdapter:
         self._ensure_initialized()
         return await self._backend.reserve_antigravity_egress(
             credential_name, egress_ip, reason, expires_at=expires_at
+        )
+
+    async def release_antigravity_egress_reservations(
+        self, *, egress_ips: Optional[List[str]] = None,
+        reasons: Optional[List[str]] = None, release_all: bool = False,
+        now: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        """End retention holds early so those exits can be imported again."""
+        self._ensure_initialized()
+        return await self._backend.release_antigravity_egress_reservations(
+            egress_ips=egress_ips, reasons=reasons, release_all=release_all, now=now,
         )
 
     async def disabled_token_refresh_candidates(
