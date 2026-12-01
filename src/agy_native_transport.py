@@ -153,6 +153,8 @@ class AgyNativeTransport:
         # 固定 Google 主机，不随部署变化，写死比留一个容易漏配的环境变量可靠：
         # 漏配时 sidecar 会直接拒连，而调用方只看到 best-effort 跳过。
         hosts.add("aicode.googleapis.com")
+        # CLI 启动时的版本清单检查（GET，无 Authorization）。
+        hosts.add("antigravity-cli-auto-updater-974169037036.us-central1.run.app")
         hosts.update(
             host.strip()
             for host in os.getenv(

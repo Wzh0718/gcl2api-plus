@@ -142,7 +142,7 @@ async def test_concurrent_accounts_keep_authentication_and_events_isolated(telem
         assert snapshot.access_token == name + "-token"
         assert snapshot.proxy_url == f"http://{name}-proxy:8080"
         assert b"PRIVATE" not in body and b"-secret" not in body and b"-token" not in body
-        assert b"antigravity" in body and b"hub" in body
+        assert b"antigravity" in body and b"cli" in body
         assert b"gcli2api" not in body
 
 
@@ -188,7 +188,9 @@ async def test_stream_observer_parses_lines_and_fragmented_bytes(telemetry, monk
     assert len(sent) == 1
     from test_antigravity_hub_schema import decode
     wire = decode('LogRequest', sent[0][1])
-    usage = wire['log_event'][0]['source_extension']['cortex_generator_metadata']['generator_metadata']['chat_model']['usage']
+    step_event = next(e for e in wire['log_event']
+                      if e['source_extension'].get('cortex_generator_metadata', {}).get('generator_metadata'))
+    usage = step_event['source_extension']['cortex_generator_metadata']['generator_metadata']['chat_model']['usage']
     assert usage['input_tokens'] == 17
 
 
@@ -270,7 +272,10 @@ async def test_post_observer_preserves_response_and_records_only_metadata(teleme
     await service.drain()
     assert len(sent) == 1 and b'totalTokenCount' not in sent[0][1]
     from test_antigravity_hub_schema import decode
-    chat = decode('LogRequest', sent[0][1])['log_event'][0]['source_extension']['cortex_generator_metadata']['generator_metadata']['chat_model']
+    decoded_events = decode('LogRequest', sent[0][1])['log_event']
+    step_decoded = next(e for e in decoded_events
+                        if e['source_extension'].get('cortex_generator_metadata', {}).get('generator_metadata'))
+    chat = step_decoded['source_extension']['cortex_generator_metadata']['generator_metadata']['chat_model']
     assert chat['response_model'] == 'returned-model'
     assert chat['usage'] == {'input_tokens': 6, 'response_output_tokens': 3, 'output_tokens': 3, 'response_id': 'returned-response'}
     assert b'PRIVATE' not in sent[0][1]
@@ -340,7 +345,7 @@ async def test_request_history_survives_policy_change_and_links_monitor(telemetr
         assert response.status_code == 200
         events = response.json()['events']
         assert len(events) == 1 and events[0]['mode'] == 'send' and events[0]['outcome'] == 'sent'
-        assert events[0]['event']['_wire']['source_extension']['product_name'] == 'hub'
+        assert events[0]['event']['_wire'][0]['source_extension']['product_name'] == 'cli'
         assert 'implementation' not in events[0]['event']
         assert events[0]['binding']['route_ref']
         assert events[0]['binding']['installation_id'] == a.snapshot.installation_id
@@ -488,7 +493,8 @@ async def test_burst_is_batched_without_dropping_events(telemetry):
     assert outcomes == [('sent', 64)]
     assert len(sent) <= 8
     from test_antigravity_hub_schema import decode
-    assert sum(len(decode('LogRequest', body)['log_event']) for _, body in sent) == 64
+    # 每次生成按 CLI 形态展开 5 类事件（请求/轨迹/模型/步骤/投递）。
+    assert sum(len(decode('LogRequest', body)['log_event']) for _, body in sent) == 64 * 5
 
 
 @pytest.mark.asyncio
@@ -558,7 +564,8 @@ async def test_backoff_respects_retry_after_and_delivery_metadata_stays_local(te
     await service.drain()
     assert pauses == [7]
     assert len(bodies) == 2
-    assert all(b'_delivery' not in b and b'enqueued_at' not in b for b in bodies)
+    # 'message_delivery' 是 CLI 事件名，含子串 _delivery；只查本地投递字段。
+    assert all(b'enqueued_at' not in b and b'send_ms' not in b for b in bodies)
     assert (await service.status('a.json'))['last_outcome'] == 'sent'
 
 
@@ -630,41 +637,64 @@ async def test_failed_email_lookup_is_coalesced_and_cooled_down(telemetry, monke
 
 
 @pytest.mark.asyncio
-async def test_send_mode_is_retired_by_default(telemetry, monkeypatch):
-    """默认环境下面板与 API 都不能把账号切到对外发送。"""
-    from src.antigravity_telemetry import SEND_RETIRED_MESSAGE
+async def test_send_mode_is_enabled_by_default(telemetry, monkeypatch):
+    """默认环境允许把账号切到对外发送。
+
+    2026-12-01 起按 agy CLI 1.5.20 实抓开启：官方客户端每次生成必发
+    play.googleapis.com/log；只推理不上报本身是可交叉比对的缺口。
+    """
     db, service, sent = telemetry
     monkeypatch.delenv('ANTIGRAVITY_TELEMETRY_ALLOW_SEND', raising=False)
 
     status = await service.status('a.json')
-    assert status['send_enabled'] is False
+    assert status['send_enabled'] is True
 
-    with pytest.raises(ValueError, match='已下线'):
-        await service.configure('a.json', 'send')
-    assert (await service.status('a.json'))['mode'] == 'off'
+    await service.configure('a.json', 'send')
+    assert (await service.status('a.json'))['mode'] == 'send'
 
-    # 下线只影响发送，本地预览仍然可用。
+    # preview 模式只做本地预览，不对外发送。
     assert (await service.configure('a.json', 'preview'))['mode'] == 'preview'
     attempt = await begin(service)
     assert attempt is not None
     attempt.finish(200)
     await service.drain()
     assert sent == []
-    assert SEND_RETIRED_MESSAGE.startswith('遥测对外发送已下线')
 
 
 @pytest.mark.asyncio
-async def test_residual_send_binding_stops_producing_events(telemetry, monkeypatch):
-    """历史遗留的 send 配置在下线后不得再产生可发送事件。"""
+async def test_send_binding_produces_events_when_enabled(telemetry, monkeypatch):
+    """send 配置在开启状态下会正常准备并投递事件。"""
     import aiosqlite
     db, service, sent = telemetry
     await service.configure('a.json', 'send')
     assert (await service.status('a.json'))['mode'] == 'send'
 
     monkeypatch.delenv('ANTIGRAVITY_TELEMETRY_ALLOW_SEND', raising=False)
-    assert await begin(service) is None
+    attempt = await begin(service)
+    assert attempt is not None
+    attempt.finish(200)
     await service.drain()
-    assert sent == []
     async with aiosqlite.connect(db._db_path) as connection:
         async with connection.execute('SELECT COUNT(*) FROM antigravity_telemetry_events') as cursor:
-            assert (await cursor.fetchone())[0] == 0
+            assert (await cursor.fetchone())[0] >= 1
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_event_is_emitted_with_configured_probability(telemetry, monkeypatch):
+    """心跳概率为 1.0 时，每次生成额外带一条 event_type=5 的事件。"""
+    import src.antigravity_telemetry as telemetry_module
+
+    monkeypatch.setattr(telemetry_module, "HEARTBEAT_PROBABILITY", 1.0, raising=False)
+    db, service, sent = telemetry
+    await service.configure('a.json', 'send')
+    attempt = await begin(service)
+    assert attempt is not None
+    attempt.finish(200)
+    await service.drain()
+
+    from test_antigravity_hub_schema import decode
+
+    assert sent, '心跳开启后仍应产生发送'
+    # hub decoder 把 LogEvent.11 命名为 event_code；5 即心跳事件。
+    codes = [e.get('event_code') for _, body in sent for e in decode('LogRequest', body)['log_event']]
+    assert 5 in codes
