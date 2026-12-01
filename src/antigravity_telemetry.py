@@ -79,6 +79,17 @@ def encode_log_request(snapshot, extra):
                           'log_event': encoded, 'request_time_ms': int(time.time() * 1000)})
 
 
+# country 由后台回源填写，会在会话中途从 "" 变成真实值；它属于展示字段，
+# 不能参与"环境是否变化"的判定，否则每次 begin 都会判成 changed。
+_ENV_DIGEST_EXCLUDE = ("country",)
+
+
+def _environment_digest(environment) -> str:
+    if not isinstance(environment, dict):
+        return _digest(environment)
+    return _digest({k: v for k, v in environment.items() if k not in _ENV_DIGEST_EXCLUDE})
+
+
 def _wire_tier(value) -> str:
     """本地 tier → 官方遥测里的订阅层级名。"""
     raw = str(value or "").strip().lower()
@@ -457,7 +468,7 @@ class TelemetryService:
                     return None
             snapshot = AccountSnapshot(account["account_id"], account["filename"], account["subject_ref"],
                                        account["installation_id"], account["policy_revision"], account["mode"],
-                                       _digest(environment), environment["user_agent"], token, actual_proxy,
+                                       _environment_digest(environment), environment["user_agent"], token, actual_proxy,
                                        route_ref=environment["route_ref"], native_transport=environment["native_transport"])
             from src.request_timing import request_timing
             from dataclasses import replace
@@ -470,7 +481,7 @@ class TelemetryService:
             return None
 
     async def _sync_environment(self, adapter, account, environment):
-        if environment == account["environment"]:
+        if _environment_digest(environment) == _environment_digest(account["environment"]):
             return account
         # CAS on both account authorization and policy prevents resurrection of
         # a disabled policy while requests race a manual settings change.
@@ -568,7 +579,7 @@ class TelemetryService:
             environment, proxy = await self._environment(adapter, account, snapshot.user_agent)
         except ValueError:
             return None, "discarded_route_unavailable"
-        if _digest(environment) != snapshot.environment or proxy != snapshot.proxy_url:
+        if _environment_digest(environment) != snapshot.environment or proxy != snapshot.proxy_url:
             await self._sync_environment(adapter, account, environment)
             return None, "discarded_environment_changed"
         expiry = datetime.fromisoformat(account["credential_data"]["expiry"].replace("Z", "+00:00"))
