@@ -13,6 +13,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from pathlib import Path
+
+# 直接以 `python scripts/enable_telemetry.py` 运行时，sys.path[0] 是 scripts/，
+# 需要把仓库根放进去才能 import src。
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
 async def main(mode: str, dry_run: bool) -> int:
@@ -23,9 +28,10 @@ async def main(mode: str, dry_run: bool) -> int:
         print("发送开关关闭（ANTIGRAVITY_TELEMETRY_ALLOW_SEND=0），先取消该变量", file=sys.stderr)
         return 2
 
-    adapter = get_storage_adapter()
-    summary = await adapter.get_credentials_summary(mode="antigravity")
-    names = [item.get("filename") for item in summary if item.get("filename") and not item.get("disabled")]
+    adapter = await get_storage_adapter()
+    names = await adapter.list_credentials(mode="antigravity")
+    states = await adapter.get_all_credential_states(mode="antigravity")
+    names = [n for n in names if not (states.get(n) or {}).get("disabled")]
     print(f"enabled accounts: {len(names)} | target mode: {mode} | dry_run: {dry_run}")
 
     done = failed = skipped = 0
