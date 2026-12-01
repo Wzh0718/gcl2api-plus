@@ -2414,6 +2414,85 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
             await db.commit()
         return deadline
 
+    async def release_antigravity_egress_reservations(
+        self,
+        *,
+        egress_ips: Optional[List[str]] = None,
+        reasons: Optional[List[str]] = None,
+        release_all: bool = False,
+        now: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        """End retention holds early so those exits become importable again.
+
+        Same "direct release" semantics as ``reserve_antigravity_egress`` with
+        ``expires_at = now``: the audit row stays, the hold stops applying. Only
+        rows still inside their hold are touched, so a repeated call is a no-op
+        and cannot rewrite history that already expired.
+
+        Selection is deliberate: either explicit exits, explicit hold reasons,
+        or the explicit ``release_all`` switch. No filters means nothing is
+        released, never "everything".
+        """
+        self._ensure_initialized()
+        # Whole seconds on purpose: hold readers compare against unixepoch(),
+        # so a fractional release stamp would keep the row "held" for the rest
+        # of that second.
+        stamp = float(int(time.time() if now is None else now))
+        clauses = ["expires_at > ?"]
+        filters: List[str] = []
+        params: List[Any] = []
+        if not release_all:
+            if egress_ips:
+                filters.append(f"egress_ip IN ({','.join('?' for _ in egress_ips)})")
+                params.extend(dict.fromkeys(egress_ips))
+            if reasons:
+                filters.append(f"reason IN ({','.join('?' for _ in reasons)})")
+                params.extend(dict.fromkeys(reasons))
+            if not filters:
+                return []
+            clauses.append("(" + " OR ".join(filters) + ")")
+        where = " AND ".join(clauses)
+        async with sqlite_connect(self._db_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            async with db.execute(
+                f"""SELECT credential_name, egress_ip, reason, expires_at
+                    FROM antigravity_egress_reservations WHERE {where}""",
+                (stamp, *params),
+            ) as cursor:
+                rows = await cursor.fetchall()
+            if not rows:
+                await db.commit()
+                return []
+            await db.execute(
+                f"""UPDATE antigravity_egress_reservations
+                    SET expires_at = ?, reason = 'manual_release'
+                    WHERE {where}""",
+                (stamp, stamp, *params),
+            )
+            released = [
+                {
+                    "credential": name,
+                    "egress_ip": ip,
+                    "previous_reason": reason,
+                    "previous_expires_at": expires_at,
+                }
+                for name, ip, reason, expires_at in rows
+            ]
+            event = {
+                "event": "egress_reservation_release",
+                "created_at": stamp,
+                "count": len(released),
+                "reason_filter": ",".join(dict.fromkeys(reasons or []))[:200],
+                "egress_ips": ",".join(str(item["egress_ip"]) for item in released)[:1000],
+                "release_all": bool(release_all),
+            }
+            await db.execute(
+                "INSERT INTO credential_audit_events(created_at,event_json) VALUES (?,?)",
+                (stamp, json.dumps(event)),
+            )
+            await db.commit()
+        return released
+
     async def proxy_pool_overview(self) -> Dict[str, Any]:
         """Nodes + their bound account + active egress reservations, in one read."""
         self._ensure_initialized()
