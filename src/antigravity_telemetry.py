@@ -301,9 +301,15 @@ class TelemetryService:
 
         country = egress_country_for(account["filename"])
         if not country:
-            # 缓存 miss 时后台回源，本次先不写 country；下一次请求即可命中。
-            self._schedule_country_backfill(adapter, account["filename"])
-            country = ""
+            # 同步回源一次：后台任务在请求生命周期里不一定被调度到，实测
+            # 历史事件里 country 一直为空。回源后写入进程缓存，后续请求零成本。
+            try:
+                health = await adapter.get_antigravity_account_health(account["filename"])
+                country = str((health or {}).get("egress_country") or "").upper()
+                if country:
+                    remember_egress_country(account["filename"], country)
+            except Exception:  # noqa: BLE001
+                country = ""
 
         # UA 必须与请求头一致：请求路径从 get_valid_credential 取画像，而这里从
         # 库里的 credential_data 取，两者可能不同（实测同一账号得到 win32/x64 与
@@ -320,7 +326,7 @@ class TelemetryService:
                        "native_transport": get_antigravity_native_transport_enabled_sync(),
                        # CLI 1.5.20 每次上报都带订阅层级与出口国家；两者都必须来自
                        # 该账号的真实值，否则与出口 IP 自相矛盾。
-                       "tier": _wire_tier(credential.get("tier")),
+                       "tier": _wire_tier(account.get("tier") or credential.get("tier")),
                        "country": country}
         return environment, proxy
 
