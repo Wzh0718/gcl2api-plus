@@ -139,6 +139,25 @@ async def test_sweep_writes_tier_change(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_sweep_writes_plus_tier_for_ai_plus(monkeypatch):
+    """Google AI Plus：id=g1-plus-tier 但 name 仍是 Starter Quota，写回 plus 而不是 free。"""
+    states = {"a.json": {"disabled": False, "tier": "free", "model_cooldowns": {}, "last_success": 1}}
+    manager = FakeManager(states)
+    monkeypatch.setattr("src.credential_manager.credential_manager", manager)
+    _patch_storage(monkeypatch, manager.backend)
+
+    async def fake_paid(token, **kwargs):
+        return {"id": "g1-plus-tier", "name": "Antigravity Starter Quota", "kind": "paid"}
+
+    monkeypatch.setattr("src.api.antigravity.fetch_paid_tier_info", fake_paid)
+
+    await sweep.sweep_once(batch=1)
+
+    assert manager.state_updates == [("a.json", {"tier": "plus"})]
+    assert manager.backend.cleared == []
+
+
+@pytest.mark.asyncio
 async def test_sweep_lease_blocks_repeat_within_interval(monkeypatch):
     """同一账号在租约期内不会被第二轮重复探测。"""
     states = {"a.json": {"disabled": False, "tier": "pro", "model_cooldowns": {}, "last_success": 1}}

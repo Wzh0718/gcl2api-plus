@@ -280,8 +280,8 @@ async def get_creds_status_common(
         raise HTTPException(status_code=400, detail="cooldown_filter 只能是 all、in_cooldown 或 no_cooldown")
     if preview_filter and preview_filter not in ["all", "preview", "no_preview"]:
         raise HTTPException(status_code=400, detail="preview_filter 只能是 all、preview 或 no_preview")
-    if tier_filter and tier_filter not in ["all", "free", "pro", "ultra"]:
-        raise HTTPException(status_code=400, detail="tier_filter 只能是 all、free、pro 或 ultra")
+    if tier_filter and tier_filter not in ["all", "free", "plus", "pro", "ultra"]:
+        raise HTTPException(status_code=400, detail="tier_filter 只能是 all、free、plus、pro 或 ultra")
 
 
 
@@ -739,7 +739,7 @@ async def get_creds_status(
         error_code_filter: 错误码筛选（all=全部, 或具体错误码如"400", "403"）
         cooldown_filter: 冷却状态筛选（all=全部, in_cooldown=冷却中, no_cooldown=未冷却）
         preview_filter: Preview筛选（all=全部, preview=支持preview, no_preview=不支持preview，仅geminicli模式有效）
-        tier_filter: tier筛选（all=全部, free/pro/ultra）
+        tier_filter: tier筛选（all=全部, free/plus/pro/ultra）
         mode: 凭证模式（geminicli 或 antigravity）
 
     Returns:

@@ -857,19 +857,24 @@ def _map_tier(
     is_paid: bool,
 ) -> Optional[str]:
     """
-    将 loadCodeAssist 返回的 tier name/id 映射为统一 tier（ultra/pro/free）。
+    将 loadCodeAssist 返回的 tier name/id 映射为统一 tier（ultra/plus/pro/free）。
 
     规则（对齐 Antigravity-Manager 的做法，避免 Google 更换 tier id 导致误判）：
     1. name/id 中含 "ultra" -> ultra（最优先，避免 "Google AI Ultra" 被 id 表漏判）
-    2. 已知 pro id 或含 "pro" -> pro
-    3. standard-tier：付费档按 pro，免费档按 free
-    4. 含 "free" -> free
-    5. 无法识别：付费档按 pro（确实是付费订阅），免费档返回 None（不谎报）
+    2. name/id 中含 "plus" -> plus（Google AI Plus；paidTier id=g1-plus-tier，
+       名字仍是 "Antigravity Starter Quota"，必须在 free 判定之前命中）
+    3. 已知 pro id 或含 "pro" -> pro
+    4. standard-tier：付费档按 pro，免费档按 free
+    5. 含 "free" -> free
+    6. 无法识别：付费档按 pro（确实是付费订阅），免费档返回 None（不谎报）
     """
     candidates = [c.lower() for c in (tier_name, tier_id) if c]
     for t in candidates:
         if "ultra" in t:
             return "ultra"
+    for t in candidates:
+        if "plus" in t:
+            return "plus"
     for t in candidates:
         if t in ("g1-pro-tier", "helium-tier") or "pro" in t:
             return "pro"

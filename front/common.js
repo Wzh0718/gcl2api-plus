@@ -1178,13 +1178,18 @@ function buildCredentialTierBadge(storedTier, quota) {
         const name = live.name || live.id;
         const isFree = live.kind === 'free';
         const isPaid = live.kind === 'paid';
+        // Google AI Plus 与免费档共用 name="Antigravity Starter Quota"，短标签按 id 判定。
+        const productLabel = {
+            'g1-plus-tier': 'PLUS', 'g1-pro-tier': 'PRO',
+            'g1-ultra-tier': 'ULTRA', 'helium-tier': 'PRO',
+        }[String(live.id || '').toLowerCase()];
         badge.style.backgroundColor = isFree ? '#546e7a' : isPaid ? '#2e7d32' : '#616161';
-        badge.textContent = '实时: ' + (isFree ? 'STARTER' : name) + (isPaid ? '（付费）' : '');
+        badge.textContent = '实时: ' + (isFree ? 'STARTER' : (productLabel || name)) + (isPaid ? '（付费）' : '');
         const kind = isFree ? '基础配额' : isPaid ? '付费订阅' : '未能归类';
         badge.title = [`实时档位：${name}（${kind}）`, live.id, quotaWindowSummary(quota.groups),
             live.snapshot_conflict ? `库内快照 ${tier} 与实时档位不一致` : ''].filter(Boolean).join('；');
     } else {
-        badge.style.backgroundColor = {ULTRA: '#ff9800', FREE: '#607d8b', PRO: '#2e7d32'}[tier] || '#9e9e9e';
+        badge.style.backgroundColor = {ULTRA: '#ff9800', PLUS: '#1565c0', PRO: '#2e7d32', FREE: '#607d8b'}[tier] || '#9e9e9e';
         badge.textContent = 'Tier: ' + tier;
         badge.title = '凭证等级（库内快照）：' + tier;
     }
@@ -4534,7 +4539,7 @@ function _cmModelCell(row) {
 const CM_KEY_ACCOUNT_LIMIT = 50;
 const CM_ACCOUNT_TIER_TITLE = '凭证库最近保存的档位，不是调用发生时的快照';
 const CM_ACCOUNT_TIER_HEADER = `<th title="${CM_ACCOUNT_TIER_TITLE}">账号档位</th>`;
-const CM_ACCOUNT_TIER_LABELS = new Map([['free', 'Free'], ['pro', 'Pro'], ['ultra', 'Ultra']]);
+const CM_ACCOUNT_TIER_LABELS = new Map([['free', 'Free'], ['plus', 'Plus'], ['pro', 'Pro'], ['ultra', 'Ultra']]);
 
 function _cmAccountTierCell(row) {
     return `<td>${CM_ACCOUNT_TIER_LABELS.get(row?.account_tier) || '—'}</td>`;
@@ -6019,7 +6024,13 @@ async function toggleAntigravityQuotaDetails(pathId) {
                                 : '';
                             paidTierHTML = `<div style="margin-bottom: 15px; padding: 10px 12px; background: #eceff1; border: 1px solid #cfd8dc; border-left: 4px solid #546e7a; border-radius: 6px; font-size: 12px; color: #455a64;">实时档位：<b>${ptName}</b>（id=${escapeHtml(paidTier.id || '未记录')}）${conflictLine}</div>`;
                         } else if (paidTier.kind === 'paid') {
-                            paidTierHTML = `<div style="margin-bottom: 15px; padding: 10px 12px; background: #f0f7f0; border: 1px solid #c8e6c9; border-left: 4px solid #2e7d32; border-radius: 6px; font-size: 12px; color: #2e7d32;">实时档位：<b>${ptName}</b>（付费订阅有效）</div>`;
+                            // Google AI Plus 与免费档同名（Antigravity Starter Quota），按 id 加产品前缀。
+                            const productLabel = {
+                                'g1-plus-tier': 'PLUS', 'g1-pro-tier': 'PRO',
+                                'g1-ultra-tier': 'ULTRA', 'helium-tier': 'PRO',
+                            }[String(paidTier.id || '').toLowerCase()];
+                            const labelHTML = productLabel ? `<b>${productLabel}</b> · ` : '';
+                            paidTierHTML = `<div style="margin-bottom: 15px; padding: 10px 12px; background: #f0f7f0; border: 1px solid #c8e6c9; border-left: 4px solid #2e7d32; border-radius: 6px; font-size: 12px; color: #2e7d32;">实时档位：${labelHTML}<b>${ptName}</b>（付费订阅有效）</div>`;
                         } else {
                             paidTierHTML = `<div style="margin-bottom: 15px; padding: 10px 12px; background: #f8f9fa; border: 1px solid #e9ecef; border-left: 4px solid #9e9e9e; border-radius: 6px; font-size: 12px; color: #616161;">实时档位：<b>${ptName}</b>（未能归类，仅作记录）</div>`;
                         }

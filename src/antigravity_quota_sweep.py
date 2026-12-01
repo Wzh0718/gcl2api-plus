@@ -59,11 +59,17 @@ return 1
 
 
 def _tier_from_paid_tier(paid_tier: Dict[str, Any]) -> str:
-    """把 loadCodeAssist 的 paidTier 映射成库里 tier 的取值。"""
+    """把 loadCodeAssist 的 paidTier 映射成库里 tier 的取值。
+
+    Google AI Plus 的 paidTier 是 id="g1-plus-tier"、name="Antigravity
+    Starter Quota"（与免费档同名），所以先按 id 判 plus，再回落到名字。
+    """
     identifier = str(paid_tier.get("id") or "").lower()
     name = str(paid_tier.get("name") or "")
     if "ultra" in identifier or "Ultra" in name:
         return "ultra"
+    if "plus" in identifier or "plus" in name.lower():
+        return "plus"
     if "starter" in name.lower() or identifier == "free-tier":
         return "free"
     return "pro" if identifier else "free"
@@ -80,7 +86,7 @@ def _candidate_priority(state: Dict[str, Any], now: float) -> Tuple[int, float, 
     if active:
         return 0, min(active), ""
     tier = state.get("tier")
-    if tier not in {"free", "pro", "ultra"}:
+    if tier not in {"free", "plus", "pro", "ultra"}:
         return 1, 0.0, ""
     return 2, float(state.get("last_success") or 0.0), ""
 

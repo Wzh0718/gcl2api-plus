@@ -95,6 +95,8 @@ def _wire_tier(value) -> str:
     raw = str(value or "").strip().lower()
     if not raw:
         return ""
+    if raw in {"plus", "g1-plus-tier"}:
+        return "g1-plus-tier"
     if raw in {"pro", "paid", "ultra"}:
         return "g1-pro-tier"
     if raw in {"free", "free-tier", "free_tier"}:

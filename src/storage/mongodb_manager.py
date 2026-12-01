@@ -269,7 +269,7 @@ class MongoDBManager:
             await pipe2.execute()
 
             # 重建 tier 分桶 Set（原子替换）
-            all_tiers = ("free", "pro", "ultra")
+            all_tiers = ("free", "plus", "pro", "ultra")
             pipe3 = self._redis.pipeline()
             for tier in all_tiers:
                 tier_key = self._rk_tier(mode, tier)
@@ -330,7 +330,7 @@ class MongoDBManager:
                 pipe.srem(self._rk_tier(mode, tier), filename)
             else:
                 # tier 未知时从所有分桶中移除
-                for t in ("free", "pro", "ultra"):
+                for t in ("free", "plus", "pro", "ultra"):
                     pipe.srem(self._rk_tier(mode, t), filename)
             await pipe.execute()
         except Exception as e:
@@ -344,7 +344,7 @@ class MongoDBManager:
             pipe = self._redis.pipeline()
             if disabled:
                 pipe.srem(self._rk_avail(mode), filename)
-                for t in ("free", "pro", "ultra"):
+                for t in ("free", "plus", "pro", "ultra"):
                     pipe.srem(self._rk_tier(mode, t), filename)
             else:
                 pipe.sadd(self._rk_avail(mode), filename)
@@ -363,9 +363,10 @@ class MongoDBManager:
         try:
             # 选择候选池优先级：exclude_free_tier > 全量池
             if exclude_free_tier:
+                plus_members = await self._redis.smembers(self._rk_tier(mode, "plus"))
                 pro_members = await self._redis.smembers(self._rk_tier(mode, "pro"))
                 ultra_members = await self._redis.smembers(self._rk_tier(mode, "ultra"))
-                all_candidates = list(pro_members | ultra_members)
+                all_candidates = list(plus_members | pro_members | ultra_members)
                 if not all_candidates:
                     log.debug(f"[Redis MISS] mode={mode} exclude_free: no non-free creds, fallback to MongoDB")
                     return None
@@ -986,7 +987,7 @@ class MongoDBManager:
             mode: 凭证模式 ("geminicli" 或 "antigravity")
             error_code_filter: 错误码筛选（格式如"400"或"403"，筛选包含该错误码的凭证）
             cooldown_filter: 冷却状态筛选（"in_cooldown"=冷却中, "no_cooldown"=未冷却）
-            tier_filter: tier筛选（"free", "pro", "ultra"）
+            tier_filter: tier筛选（"free", "plus", "pro", "ultra"）
 
         Returns:
             包含 items（凭证列表）、total（总数）、offset、limit 的字典
@@ -1089,7 +1090,7 @@ class MongoDBManager:
                     summary["enable_credit"] = bool(doc.get("enable_credit", False))
 
                 # 应用tier筛选
-                if tier_filter and tier_filter in ("free", "pro", "ultra"):
+                if tier_filter and tier_filter in ("free", "plus", "pro", "ultra"):
                     if summary["tier"] != tier_filter:
                         continue
 
