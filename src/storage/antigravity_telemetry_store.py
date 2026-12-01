@@ -104,7 +104,7 @@ class AntigravityTelemetryStore:
             return None
         async with sqlite_connect(self._db_path, single_select=True) as db:
             db.row_factory = aiosqlite.Row
-            async with db.execute(f"""SELECT a.id account_id, a.filename, a.user_email,
+            async with db.execute(f"""SELECT a.id account_id, a.filename, a.user_email, a.tier,
                 a.disabled, a.credential_data, p.subject_ref, p.installation_id, p.mode,
                 p.policy_revision, p.environment_json, p.last_outcome,
                 p.last_http_status, p.last_event_at
