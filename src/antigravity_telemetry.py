@@ -267,7 +267,7 @@ class TelemetryService:
         self._remember_account(f"f:{filename}", account)
         return account
 
-    async def _environment(self, adapter, account):
+    async def _environment(self, adapter, account, user_agent: str | None = None):
         from config import get_proxy_config, get_antigravity_native_transport_enabled_sync
         from src.proxy_groups import proxy_argument_from_network
         from src.utils import get_antigravity_user_agent_for
@@ -292,7 +292,16 @@ class TelemetryService:
             self._schedule_country_backfill(adapter, account["filename"])
             country = ""
 
-        environment = {"user_agent": get_antigravity_user_agent_for(credential, account["filename"]),
+        # UA 必须与请求头一致：请求路径从 get_valid_credential 取画像，而这里从
+        # 库里的 credential_data 取，两者可能不同（实测同一账号得到 win32/x64 与
+        # linux/amd64 两种值）。因此由调用方传入实际请求的 UA；delivery 阶段再传
+        # snapshot 里存下的同一个值，保证三处 digest 稳定。
+        resolved_user_agent = (
+            user_agent
+            or (account.get("environment") or {}).get("user_agent")
+            or get_antigravity_user_agent_for(credential, account["filename"])
+        )
+        environment = {"user_agent": resolved_user_agent,
                        "route_ref": _digest([proxy, network.get("proxy_mode"), network.get("proxy_group_id"), network.get("bound_proxy_node_id")]),
                        "oauth_client_ref": _digest([credential.get("oauth_client_key"), credential.get("client_id")]),
                        "native_transport": get_antigravity_native_transport_enabled_sync(),
@@ -431,7 +440,8 @@ class TelemetryService:
                 expiry = expiry.replace(tzinfo=timezone.utc)
             if expiry <= datetime.now(timezone.utc):
                 return None
-            environment, expected_proxy = await self._environment(adapter, account)
+            environment, expected_proxy = await self._environment(
+                adapter, account, _header(headers, "User-Agent"))
             from config import get_proxy_config
             actual_proxy = (await get_proxy_config() or None) if proxy_url is ... else proxy_url
             if (actual_proxy != expected_proxy or
@@ -555,7 +565,7 @@ class TelemetryService:
         if account["policy_revision"] != snapshot.policy_revision or account["mode"] != snapshot.mode:
             return None, "discarded_policy_changed"
         try:
-            environment, proxy = await self._environment(adapter, account)
+            environment, proxy = await self._environment(adapter, account, snapshot.user_agent)
         except ValueError:
             return None, "discarded_route_unavailable"
         if _digest(environment) != snapshot.environment or proxy != snapshot.proxy_url:
