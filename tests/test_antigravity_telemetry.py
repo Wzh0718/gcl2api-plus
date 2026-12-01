@@ -698,3 +698,32 @@ async def test_heartbeat_event_is_emitted_with_configured_probability(telemetry,
     # hub decoder 把 LogEvent.11 命名为 event_code；5 即心跳事件。
     codes = [e.get('event_code') for _, body in sent for e in decode('LogRequest', body)['log_event']]
     assert 5 in codes
+
+
+@pytest.mark.asyncio
+async def test_begin_accepts_snake_case_session_id(telemetry, monkeypatch):
+    """信封只发 session_id；begin 必须按 snake_case 校验，否则所有 agent 请求被丢弃。"""
+    from src.api.antigravity import _derive_session_id
+
+    db, service, sent = telemetry
+    await service.configure('a.json', 'send')
+    payload = {
+        "requestType": "agent",
+        "request": {
+            "session_id": _derive_session_id("", "a.json"),
+            "labels": {"cascade_id": "c", "trajectory_id": "t"},
+        },
+    }
+    attempt = await service.begin(
+        "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent",
+        payload,
+        {"Authorization": "Bearer a-token", "User-Agent": _ua()},
+        'http://a-proxy:8080',
+        "antigravity",
+    )
+    assert attempt is not None, "snake_case session_id 仍被判定不匹配"
+
+
+def _ua():
+    from src.utils import get_antigravity_user_agent_for
+    return get_antigravity_user_agent_for({"device_profile": {}}, "a.json")
