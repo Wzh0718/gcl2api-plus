@@ -167,7 +167,9 @@ async def _idle_watch(iterator, idle_timeout: float, url: str):
 
 
 @capture_stream
-@observe_stream
+# 流式遥测改在调用方（api/antigravity.py 的发送点）采集：装饰器层的
+# observe_stream 在 async-generator 链路上没有执行到 begin()，实测流式请求
+# 200 而遥测零事件。保留 observe_stream 供非流式路径与测试使用。
 async def stream_post_async(
     url: str,
     body: Dict[str, Any],

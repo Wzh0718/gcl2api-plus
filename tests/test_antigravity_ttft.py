@@ -239,7 +239,10 @@ async def test_transport_times_only_successful_first_output(
     monkeypatch.setattr(transport.http_client, "get_streaming_client", client)
     monkeypatch.setattr(transport.agy_native_transport, "ensure_ready", AsyncMock())
     monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kwargs: mock_transport)
-    send = transport.stream_post_async.__wrapped__.__wrapped__
+    import inspect
+
+    # 装饰层数会随采集点调整而变化；unwrap 到底即可拿到原始实现。
+    send = inspect.unwrap(transport.stream_post_async)
     raw = send(
         "https://mock.test/streamGenerateContent",
         {},
