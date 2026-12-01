@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import time
 import uuid
 from dataclasses import dataclass, field, replace
@@ -26,6 +27,16 @@ RETRY_LIMIT = 3
 DROP_HISTORY_LIMIT = 256
 WORKER_LIMIT = 128
 MAX_EVENT_AGE = 300
+# 每次生成附带一条心跳事件的概率（CLI 实抓一次会话 8 条心跳）。
+# 遥测账号与出口国家的缓存：begin() 在请求首字节之前，每发都查库会直接
+# 抬高峰值延迟。账号策略 30 秒内不刷新是可接受的（策略变更本身不是热路径）。
+_ACCOUNT_CACHE: dict = {}
+_ACCOUNT_CACHE_TTL = 30.0
+_COUNTRY_INFLIGHT: set = set()
+_COUNTRY_TASKS: set = set()
+HEARTBEAT_PROBABILITY = 0.25
+# 会话快照的发送概率：实抓一次会话 1 条，网关无会话边界，用低频近似。
+SNAPSHOT_PROBABILITY = 0.1
 
 # 对外发送已下线：默认只允许本地预览（preview）。
 # 该能力为实验性质、不建议在生产开启；仅当运维显式设置环境变量时才恢复发送。
@@ -37,20 +48,47 @@ SEND_RETIRED_MESSAGE = (
 
 
 def send_enabled() -> bool:
-    """发送开关：每次调用都读环境变量，便于测试与热切换判定。"""
-    return os.getenv("ANTIGRAVITY_TELEMETRY_ALLOW_SEND", "").strip() == "1"
+    """发送开关；未显式配置时开启。
+
+    2026-12-01 起按 CLI 1.5.20 实抓补齐上报：官方客户端每次生成必发
+    play.googleapis.com/log（21 条事件、8 种类型）。只推理不上报本身是可
+    交叉比对的缺口，因此默认开启；设 ANTIGRAVITY_TELEMETRY_ALLOW_SEND=0
+    可整体关闭。
+    """
+    raw = os.getenv("ANTIGRAVITY_TELEMETRY_ALLOW_SEND", "").strip().lower()
+    if not raw:
+        return True
+    return raw not in {"0", "false", "no", "off"}
 
 
 def encode_log_request(snapshot, extra):
-    from src.antigravity_telemetry_schema import hub_generation_event, encode_message
+    from src.antigravity_telemetry_schema import hub_generation_events, encode_message
     events = extra if isinstance(extra, list) else [extra]
     encoded = []
     for item in events:
-        event = hub_generation_event(snapshot, item)
-        event['event_time_ms'] = int(item.get('_delivery', {}).get('enqueued_at', time.time()) * 1000)
-        encoded.append(event)
+        # enqueue 已按 CLI 形态展开成多条事件（步骤响应/投递/模型元数据）。
+        cached = item.get('_wire')
+        if isinstance(cached, list) and cached:
+            encoded.extend(cached)
+            continue
+        stamp = int(item.get('_delivery', {}).get('enqueued_at', time.time()) * 1000)
+        for event in hub_generation_events(snapshot, item):
+            event['event_time_ms'] = stamp
+            encoded.append(event)
     return encode_message('LogRequest', {'client_info': {'client_type': 16}, 'log_source': 2747,
                           'log_event': encoded, 'request_time_ms': int(time.time() * 1000)})
+
+
+def _wire_tier(value) -> str:
+    """本地 tier → 官方遥测里的订阅层级名。"""
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return ""
+    if raw in {"pro", "paid", "ultra"}:
+        return "g1-pro-tier"
+    if raw in {"free", "free-tier", "free_tier"}:
+        return "g1-free-tier"
+    return raw if len(raw) <= 64 else ""
 
 
 def _digest(value):
@@ -80,9 +118,10 @@ class AccountSnapshot:
 
 
 class GenerationAttempt:
-    def __init__(self, service, snapshot, payload):
+    def __init__(self, service, snapshot, payload, environment=None):
         self.service = service
         self.snapshot = snapshot
+        self.environment = environment or {}
         self.started = time.monotonic()
         self.finished = False
         self.terminal = False
@@ -100,6 +139,10 @@ class GenerationAttempt:
                            "label_request_id": labels.get("request_id"),
                            "last_step_index": labels.get("last_step_index")}.items():
             if isinstance(value, str) and len(value) <= 256:
+                self.extra[key] = value
+        for key in ("tier", "country"):
+            value = self.environment.get(key)
+            if isinstance(value, str) and value:
                 self.extra[key] = value
 
     def _message(self, text):
@@ -169,6 +212,61 @@ class TelemetryService:
         self.identity_tasks = {}
         self.identity_after = {}
 
+    def _cached_account(self, adapter, *, token: str = "", filename: str = ""):
+        key = f"t:{token}" if token else f"f:{filename}"
+        now = time.monotonic()
+        hit = _ACCOUNT_CACHE.get(key)
+        if hit and hit[1] > now:
+            return hit
+        return None
+
+    def _remember_account(self, key: str, account):
+        if account is None:
+            return
+        if len(_ACCOUNT_CACHE) > 4096:
+            _ACCOUNT_CACHE.clear()
+        _ACCOUNT_CACHE[key] = (account, time.monotonic() + _ACCOUNT_CACHE_TTL)
+
+    def _schedule_country_backfill(self, adapter, filename: str) -> None:
+        """出口国家回源放到后台：begin() 不再为此等一次 DB 查询。"""
+        if not filename or filename in _COUNTRY_INFLIGHT:
+            return
+        _COUNTRY_INFLIGHT.add(filename)
+
+        async def backfill():
+            try:
+                health = await adapter.get_antigravity_account_health(filename)
+                country = str((health or {}).get("egress_country") or "").upper()
+                if country:
+                    remember_egress_country(filename, country)
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                _COUNTRY_INFLIGHT.discard(filename)
+
+        try:
+            task = asyncio.create_task(backfill())
+            _COUNTRY_TASKS.add(task)
+            task.add_done_callback(_COUNTRY_TASKS.discard)
+        except RuntimeError:
+            _COUNTRY_INFLIGHT.discard(filename)
+
+    async def _account_by_token(self, adapter, token: str):
+        cached = self._cached_account(adapter, token=token)
+        if cached:
+            return cached[0]
+        account = await adapter.get_telemetry_account(access_token=token)
+        self._remember_account(f"t:{token}", account)
+        return account
+
+    async def _account_by_name(self, adapter, filename: str):
+        cached = self._cached_account(adapter, filename=filename)
+        if cached:
+            return cached[0]
+        account = await adapter.get_telemetry_account(filename=filename)
+        self._remember_account(f"f:{filename}", account)
+        return account
+
     async def _environment(self, adapter, account):
         from config import get_proxy_config, get_antigravity_native_transport_enabled_sync
         from src.proxy_groups import proxy_argument_from_network
@@ -186,10 +284,22 @@ class TelemetryService:
         if proxy is ...:
             proxy = await get_proxy_config() or None
         credential = account["credential_data"]
+        from src.antigravity_device_profile import egress_country_for, remember_egress_country
+
+        country = egress_country_for(account["filename"])
+        if not country:
+            # 缓存 miss 时后台回源，本次先不写 country；下一次请求即可命中。
+            self._schedule_country_backfill(adapter, account["filename"])
+            country = ""
+
         environment = {"user_agent": get_antigravity_user_agent_for(credential, account["filename"]),
                        "route_ref": _digest([proxy, network.get("proxy_mode"), network.get("proxy_group_id"), network.get("bound_proxy_node_id")]),
                        "oauth_client_ref": _digest([credential.get("oauth_client_key"), credential.get("client_id")]),
-                       "native_transport": get_antigravity_native_transport_enabled_sync()}
+                       "native_transport": get_antigravity_native_transport_enabled_sync(),
+                       # CLI 1.5.20 每次上报都带订阅层级与出口国家；两者都必须来自
+                       # 该账号的真实值，否则与出口 IP 自相矛盾。
+                       "tier": _wire_tier(credential.get("tier")),
+                       "country": country}
         return environment, proxy
 
     async def _lookup_email(self, account, proxy):
@@ -296,6 +406,7 @@ class TelemetryService:
                 raise ValueError("账号邮箱自动获取暂未成功，系统将在冷却后自动重试；请检查账号授权和出口")
         environment = account["environment"] if mode == "off" else (await self._environment(adapter, account))[0]
         await adapter.configure_account_telemetry(filename, account, mode, environment)
+        _ACCOUNT_CACHE.pop(f"f:{filename}", None)
         return await self.status(filename)
 
     async def begin(self, url, payload, headers, proxy_url, transport):
@@ -308,7 +419,7 @@ class TelemetryService:
             if not token:
                 return None
             adapter = await self.adapter_provider()
-            account = await adapter.get_telemetry_account(access_token=token)
+            account = await self._account_by_token(adapter, token)
             if (not account or account["disabled"] or account["mode"] not in {"preview", "send"} or
                     account["subject_ref"] != subject_ref(account)):
                 return None
@@ -343,7 +454,7 @@ class TelemetryService:
             timing = request_timing.get()
             if timing is not None:
                 snapshot = replace(snapshot, timing_id=timing.timing_id)
-            return GenerationAttempt(self, snapshot, payload)
+            return GenerationAttempt(self, snapshot, payload, environment)
         except Exception as exc:
             log.warning(f"[TELEMETRY] prepare_failed: {type(exc).__name__}")
             return None
@@ -371,9 +482,18 @@ class TelemetryService:
         # Age starts when generation finishes, not when inference starts.
         snapshot = replace(snapshot, created_at=time.monotonic())
         event["_delivery"] = {"enqueued_at": time.time(), "send_ms": 0}
-        from src.antigravity_telemetry_schema import hub_generation_event
-        event["_wire"] = hub_generation_event(snapshot, event)
-        event["_wire"]["event_time_ms"] = int(event["_delivery"]["enqueued_at"] * 1000)
+        from src.antigravity_telemetry_schema import hub_generation_events
+
+        # 心跳按随机概率附带：真实客户端的心跳间隔抖动，固定周期反而更可疑。
+        if random.random() < HEARTBEAT_PROBABILITY:
+            event["heartbeat"] = True
+        if random.random() < SNAPSHOT_PROBABILITY:
+            event["snapshot"] = True
+        wires = hub_generation_events(snapshot, event)
+        stamp = int(event["_delivery"]["enqueued_at"] * 1000)
+        for wire in wires:
+            wire["event_time_ms"] = stamp
+        event["_wire"] = wires
         key = snapshot.account_id
         queue = self.queues.get(key)
         if self.closed or (queue is None and len(self.workers) >= WORKER_LIMIT):
@@ -425,7 +545,7 @@ class TelemetryService:
     async def _delivery_snapshot(self, adapter, snapshot, *, recover=True):
         if time.monotonic() - snapshot.created_at > MAX_EVENT_AGE:
             return None, "discarded_expired"
-        account = await adapter.get_telemetry_account(snapshot.filename)
+        account = await self._account_by_name(adapter, snapshot.filename)
         if not account or account["account_id"] != snapshot.account_id:
             return None, "discarded_account_deleted"
         if account["disabled"]:
@@ -508,6 +628,8 @@ class TelemetryService:
                 break
             if attempt+1 < RETRY_LIMIT:
                 if status == 401 and attempt == 0:
+                    # 401 后必须绕过缓存：这里要看到刚刷新出来的新 token。
+                    _ACCOUNT_CACHE.pop(f"f:{items[-1][0].filename}", None)
                     account = await adapter.get_telemetry_account(items[-1][0].filename)
                     if (account and not account["disabled"] and account["account_id"] == items[-1][0].account_id
                             and subject_ref(account) == items[-1][0].subject

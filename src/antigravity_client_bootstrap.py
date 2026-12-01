@@ -29,6 +29,11 @@ from log import log
 _CONFIG_KEY = "antigravity_client_bootstrap_enabled"
 _SEEN_TTL_SECONDS = 24 * 3600
 _AICODE_CONFIG_URL = "https://aicode.googleapis.com/v1alpha:fetchConfig"
+# CLI 启动时会拉一次公开版本清单（无 Authorization，Go 默认 UA）。
+_UPDATER_MANIFEST_URL = (
+    "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app"
+    "/manifests/linux_amd64.json"
+)
 
 # 进程内去重：Redis 不可用时的退路，单进程语义与缓存后端一致。
 _memory_seen: Dict[str, float] = {}
@@ -94,6 +99,31 @@ async def _post_fetch_admin_controls(
     return getattr(response, "status_code", None)
 
 
+async def _post_project_endpoint(
+    endpoint: str,
+    *,
+    access_token: str,
+    project_id: str,
+    proxy_url: Any,
+    credential_data: Dict[str, Any],
+    credential_name: str,
+) -> Optional[int]:
+    """CLI 实抓里 fetchUserInfo / listExperiments 的 body 都是 {"project": ...}。"""
+    from src.api.antigravity import _post_with_host_fallback, build_antigravity_headers
+
+    headers = build_antigravity_headers(
+        access_token, credential_data=credential_data, credential_name=credential_name
+    )
+    response = await _post_with_host_fallback(
+        endpoint,
+        headers,
+        json_body={"project": project_id},
+        proxy_url=proxy_url,
+        timeout=20.0,
+    )
+    return getattr(response, "status_code", None)
+
+
 async def _get_aicode_fetch_config(
     *, access_token: str, proxy_url: Any, credential_data: Dict[str, Any], credential_name: str
 ) -> Optional[int]:
@@ -110,6 +140,20 @@ async def _get_aicode_fetch_config(
     return getattr(response, "status_code", None)
 
 
+async def _get_updater_manifest(*, proxy_url: Any = ...) -> Optional[int]:
+    """CLI 的版本清单检查：GET，无 Authorization，UA 为 Go-http-client/2.0。"""
+    from src.agy_native_transport import agy_native_transport
+
+    response = await agy_native_transport.request(
+        "GET",
+        _UPDATER_MANIFEST_URL,
+        headers={"User-Agent": "Go-http-client/2.0", "Accept-Encoding": "gzip"},
+        proxy_url=proxy_url,
+        timeout=10.0,
+    )
+    return getattr(response, "status_code", None)
+
+
 async def bootstrap_account_session(
     *,
     credential_name: str,
@@ -119,7 +163,14 @@ async def bootstrap_account_session(
     credential_data: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """账号级 bootstrap：每账号每天一次，失败不抛。"""
-    result: Dict[str, Any] = {"skipped": True, "admin_controls": None, "fetch_config": None}
+    result: Dict[str, Any] = {
+        "skipped": True,
+        "admin_controls": None,
+        "fetch_config": None,
+        "user_info": None,
+        "experiments": None,
+        "updater": None,
+    }
     if not bootstrap_enabled() or not access_token or not project_id:
         return result
     key = f"agy:bootstrap:{credential_name}:{time.strftime('%Y%m%d')}"
@@ -141,9 +192,32 @@ async def bootstrap_account_session(
         )
     except Exception as exc:  # noqa: BLE001
         log.debug(f"[AGY BOOTSTRAP] fetchConfig 失败: {type(exc).__name__}: {exc}")
+    # 2026-12-01 agy CLI 1.5.20 mitm 实抓：启动序列里还有这两个 project 级端点，
+    # 每次会话各打 1–2 次，body 都是 {"project": ...}。
+    for field, endpoint in (
+        ("user_info", "/v1internal:fetchUserInfo"),
+        ("experiments", "/v1internal:listExperiments"),
+    ):
+        try:
+            result[field] = await _post_project_endpoint(
+                endpoint,
+                access_token=access_token,
+                project_id=project_id,
+                proxy_url=proxy_url,
+                credential_data=data,
+                credential_name=credential_name,
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.debug(f"[AGY BOOTSTRAP] {endpoint} 失败: {type(exc).__name__}: {exc}")
+    # 版本清单检查与账号无关，放在最后，失败只记录。
+    try:
+        result["updater"] = await _get_updater_manifest(proxy_url=proxy_url)
+    except Exception as exc:  # noqa: BLE001
+        log.debug(f"[AGY BOOTSTRAP] updater manifest 失败: {type(exc).__name__}: {exc}")
     log.info(
         f"[AGY BOOTSTRAP] {credential_name} admin_controls={result['admin_controls']} "
-        f"fetch_config={result['fetch_config']}"
+        f"fetch_config={result['fetch_config']} user_info={result['user_info']} "
+        f"experiments={result['experiments']} updater={result['updater']}"
     )
     return result
 

@@ -115,10 +115,28 @@ def response_function_calls(details: Dict[str, Any]) -> List[str]:
     return names
 
 
+# agy CLI 1.5.x 的 system 是终端任务助手版（11 段、含 terminal_sandbox），
+# 与 hub 的编码助手基线是两套文档；先据此识别，避免被判成 <=2.31 的旧 hub 基线。
+# hub 与 CLI 共用 <terminal_sandbox> 段落，只用 identity 第二句区分：
+# hub 是 "pair programming with a USER to solve their coding task"，
+# CLI 是 "working with a USER to solve their task"。
+_CLI_BASELINE_MARKERS = (
+    'You are working with a USER to solve their task',
+    '<terminal_sandbox>',
+)
+
+
+def _cli_baseline_text(text: str) -> bool:
+    """是否 agy CLI 基线（11 段终端任务助手文档）。"""
+    return all(marker in (text or '') for marker in _CLI_BASELINE_MARKERS)
+
+
 def detect_baseline_version(text: str) -> str:
     """按段落特征判断基线版本；无法判断返回 'unknown'。"""
     if not text:
         return 'absent'
+    if all(marker in text for marker in _CLI_BASELINE_MARKERS):
+        return 'cli-1.5.x'
     if all(marker in text for marker in _BASELINE_235_MARKERS):
         return '2.35.x'
     if _LEGACY_BASELINE_PREFIX in text and '<work_efficiently>' not in text:
@@ -159,7 +177,9 @@ def audit_details(details: Dict[str, Any], model: Optional[str] = None) -> Dict[
                 problems.append('bridge_text_mismatch')
             elif rest and rest != _structured_tail():
                 problems.append('bridge_not_at_tail')
-        if RUNTIME_BLOCK_MARKER in text:
+        if RUNTIME_BLOCK_MARKER in text and not _cli_baseline_text(text):
+            # CLI 基线自带 <user_information>（OS/工作区/会话），这是 agy 原生
+            # 形态；我们只填模板占位值，不携带调用方运行时信息，因此不算泄漏。
             problems.append('runtime_block_leaked')
 
     baseline = detect_baseline_version(text)

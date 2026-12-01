@@ -133,7 +133,7 @@ async def test_replay_of_structured_call_record_stays_clean(tmp_path):
         'system': normalized.get('systemInstruction'),
         'tools': normalized.get('tools'),
     }})
-    assert audit['baseline'] == '2.35.x'
+    assert audit['baseline'] == 'cli-1.5.x'
     assert audit['bridge_new'] == 1
     assert audit['problems'] == []
 
