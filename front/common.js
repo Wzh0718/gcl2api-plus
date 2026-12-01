@@ -1732,6 +1732,8 @@ const ANTIGRAVITY_WARMUP_CONFIG_FIELDS = [
     ['success_threshold', '每档真实成功请求数'],
     ['window_seconds', '每档最短观察时间（秒）'],
     ['max_level', '最大渐进档位'],
+    ['hourly_cap', '新号每小时请求上限（0=不限）'],
+    ['ramp_hours', '新号限速持续小时数（到点自动解除）'],
 ];
 
 function buildAntigravityWarmupBadge(state) {
@@ -7446,11 +7448,6 @@ function populateConfigForm() {
     setConfigField('antigravityTtftFallbackSeconds', c.antigravity_ttft_fallback_seconds ?? 30);
     setConfigField('antigravityHubVersion', c.antigravity_hub_version || '');
     setConfigField('antigravityHubCl', c.antigravity_hub_cl || '');
-    const warmupAutoEnroll = document.getElementById('antigravityWarmupAutoEnroll');
-    if (warmupAutoEnroll) {
-        // 默认开启：后端没下发时按 true 显示，与实际生效值一致。
-        warmupAutoEnroll.checked = c.antigravity_warmup_auto_enroll_new_accounts !== false;
-    }
     document.getElementById('antigravityPacingEnabled').checked = Boolean(c.antigravity_pacing_enabled !== false);
     setConfigField('antigravityPacingBaseMs', c.antigravity_pacing_base_ms ?? 80);
     for (const [key, id] of Object.entries(pacingIntervalFields)) {
@@ -7767,7 +7764,6 @@ async function saveConfig() {
             antigravity_ttft_fallback_seconds: ttftSeconds,
             antigravity_hub_version: getValue('antigravityHubVersion'),
             antigravity_hub_cl: getValue('antigravityHubCl'),
-            antigravity_warmup_auto_enroll_new_accounts: getChecked('antigravityWarmupAutoEnroll'),
             antigravity_pacing_enabled: getChecked('antigravityPacingEnabled'),
             antigravity_pacing_base_ms: getInt('antigravityPacingBaseMs', 80),
             ...pacingIntervals,

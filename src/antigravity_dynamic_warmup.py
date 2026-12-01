@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from contextvars import ContextVar
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
 from src.storage_adapter import get_storage_adapter
 from src.stream_guard import finish_cleanup
+from log import log
 
 
 DEFAULT_WARMUP_CONFIG: dict[str, Any] = {
@@ -26,6 +28,29 @@ DEFAULT_WARMUP_CONFIG: dict[str, Any] = {
     "window_seconds": 1800,
     "max_level": 3,
     "lease_ttl_seconds": 300,
+    # 新号硬小时预算：只压「头 ramp_hours 小时内每小时的请求次数」，
+    # 与档位并发互补。0 表示不限。见 reports/tos-403-vs-callcount-2026-12-01.md：
+    # 12-01 那批号零养号 242 次/小时、3 分钟开跑，51 分钟整批 TOS。
+    "hourly_cap": 60,
+    "ramp_hours": 24,
+}
+
+# 新导入账号强制走的养号配置（不受面板默认值影响，强制打开）。
+NEW_ACCOUNT_WARMUP_CONFIG: dict[str, Any] = {
+    "account_initial_concurrency": 1,
+    "account_target_concurrency": 0,
+    "account_initial_interval_ms": 30000,
+    "account_target_interval_ms": 1000,
+    "ip_initial_concurrency": 1,
+    "ip_target_concurrency": 1,
+    "ip_initial_interval_ms": 30000,
+    "ip_target_interval_ms": 1000,
+    "success_threshold": 10,
+    "window_seconds": 1800,
+    "max_level": 3,
+    "lease_ttl_seconds": 300,
+    "hourly_cap": 60,
+    "ramp_hours": 24,
 }
 
 # Cancelling warmup returns the account to ordinary routing and pacing.
@@ -78,6 +103,9 @@ def normalize_warmup_config(
         ("window_seconds", 0, 604800),
         ("max_level", 1, 10),
         ("lease_ttl_seconds", 30, 86400),
+        # 0 = 不限；上限按「一小时一万次」兜底，避免误配成天文数字后失去意义。
+        ("hourly_cap", 0, 10000),
+        ("ramp_hours", 0, 720),
     ):
         try:
             value = int(normalized[key])
@@ -139,7 +167,38 @@ def warmup_limits(config: Mapping[str, Any], level: int) -> dict[str, Any]:
         "window_seconds": int(config["window_seconds"]),
         "max_level": max_level,
         "lease_ttl_seconds": int(config["lease_ttl_seconds"]),
+        "hourly_cap": int(config["hourly_cap"]),
+        "ramp_hours": int(config["ramp_hours"]),
     }
+
+
+def warmup_hourly_cap(
+    config: Mapping[str, Any],
+    level: int,
+    created_at: float,
+    *,
+    now: Optional[float] = None,
+) -> int:
+    """当前这一小时允许的上游请求次数；0 表示不限。
+
+    只压「账号导入后的 ramp_hours 小时」，到点自动解除——不依赖档位是否升满，
+    否则被 5xx 打回 level 0 的老号会被永久限速。档位越低越严：0 档取
+    ``hourly_cap =<< 满档时为 0（不限）``，按 level/max_level 线性放到不限。
+    """
+    cap = int(config.get("hourly_cap") or 0)
+    ramp_hours = int(config.get("ramp_hours") or 0)
+    if cap <= 0 or ramp_hours <= 0:
+        return 0
+    stamp = time.time() if now is None else float(now)
+    if not created_at or stamp - float(created_at) >= ramp_hours * 3600:
+        return 0
+    max_level = max(int(config.get("max_level") or 1), 1)
+    level = min(max(int(level), 0), max_level)
+    if level >= max_level:
+        return 0
+    # 0 档 = cap；逐档放宽，最后一档之前仍保留至少 1/4 cap 的约束。
+    remaining = max_level - level
+    return max(int(round(cap * remaining / max_level)), 1)
 
 
 def warmup_ip_key(network: Mapping[str, Any], health: Mapping[str, Any]) -> str:
@@ -171,6 +230,31 @@ async def acquire_dynamic_warmup_slot(credential_name: str) -> dict[str, Any]:
         return {"enabled": False, "acquired": True, "lease_id": None}
     if not state["selectable"]:
         return {"enabled": True, "acquired": False, "reason": status, "retry_after": 0}
+
+    # 硬小时预算先于租约：超标时直接让本轮换号，不占用该号的并发租约。
+    limits = state.get("limits") or {}
+    cap = warmup_hourly_cap(
+        limits,
+        int(state.get("level") or 0),
+        float(state.get("created_at") or 0),
+    )
+    if cap > 0:
+        from src.antigravity_warmup_budget import reserve
+
+        budget = await reserve(credential_name, cap)
+        if not budget.get("allowed"):
+            log.info(
+                f"[WARMUP] {credential_name} 本小时已用 {budget['used']}/{cap} 次，"
+                f"本轮跳过（{budget['retry_after']:.0f}s 后重置）"
+            )
+            return {
+                "enabled": True,
+                "acquired": False,
+                "reason": "hourly_cap",
+                "retry_after": budget.get("retry_after", 0.0),
+                "used": budget.get("used", 0),
+                "cap": cap,
+            }
 
     network = await storage.get_credential_network(credential_name, mode="antigravity")
     health = await storage.get_antigravity_account_health(credential_name)

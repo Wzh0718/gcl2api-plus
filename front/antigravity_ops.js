@@ -27,6 +27,13 @@ function agyOpsDuration(seconds) {
     return `${m} 分`;
 }
 
+function agyOpsTokens(value) {
+    const n = Number(value) || 0;
+    if (n >= 1e8) return `${(n / 1e8).toFixed(2)} 亿`;
+    if (n >= 1e4) return `${(n / 1e4).toFixed(1)} 万`;
+    return String(n);
+}
+
 const AGY_OPS_STATE_LABEL = {
     bound: ['已绑定', 'g'],
     free: ['空闲', 'n'],
@@ -285,19 +292,24 @@ function renderQuarantineTable() {
         const disabledAt = stoppedAt ? agyOpsTime(stoppedAt) : '—';
         const lifetime = i.created_at && stoppedAt
             ? agyOpsDuration(stoppedAt - i.created_at) : '—';
+        const usedTokens = Number(i.tokens_7d || 0);
+        const usedCalls = Number(i.calls_7d || 0);
         return `<tr>
             <td>${i.email ? `<div class="mail">${agyOpsEsc(i.email)}</div>` : ''}<div class="file">${agyOpsEsc(i.credential)}</div></td>
             <td><span class="ops-pill ${cls}">${agyOpsEsc(label)}</span></td>
             <td>${disabledAt}</td>
             <td>${lifetime}</td>
-            <td>${Number(i.call_count || 0).toLocaleString()}</td>
+            <td>${(usedTokens || usedCalls)
+                ? `<div class="mono">${agyOpsTokens(usedTokens)} token</div><div class="file">${Number(usedCalls || 0).toLocaleString()} 次调用</div>`
+                : '<span style="color:#bdc1d6">近 7 天无调用</span>'}</td>
+            <td class="file" title="公平轮转的分发计数：新号导入时会被追平到池前沿，不代表本号用量">${Number(i.call_count || 0).toLocaleString()}</td>
             <td class="mono">${agyOpsEsc(i.egress_ip || '—')}</td>
             <td>${ipState}</td>
             <td><button type="button" class="ops-mini-btn" onclick="agyOpsOpenTimeline('${agyOpsEsc(i.credential)}')">时间线</button></td>
         </tr>`;
     }).join('');
     host.innerHTML = `<table class="ops-table"><thead><tr>
-        <th>账号 / 凭证</th><th>类别</th><th>停用时间</th><th>存活时长</th><th>累计调用</th><th>原出口 IP</th><th>IP 状态</th><th>操作</th>
+        <th>账号 / 凭证</th><th>类别</th><th>停用时间</th><th>存活时长</th><th>近 7 天用量</th><th>轮转计数</th><th>原出口 IP</th><th>IP 状态</th><th>操作</th>
     </tr></thead><tbody>${body}</tbody></table>`;
 }
 

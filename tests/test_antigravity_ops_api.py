@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 import pytest_asyncio
@@ -101,6 +103,16 @@ async def test_quarantine_lists_403_accounts_with_reservation(client, storage):
     )
     await storage.store_credential("ok.json", {"access_token": "t"}, mode="antigravity")
 
+    # 近 7 天用量来自 billing_daily，与 call_count（轮转计数）是两回事。
+    async with __import__("aiosqlite").connect(str(storage._db_path)) as db:
+        await db.execute(
+            "INSERT INTO billing_daily(billing_date, api_key_id, credential_name, model,"
+            " currency, total_tokens, success_count, failed_count)"
+            " VALUES (?, 'env', 'tos.json', 'gemini-2.5-flash-lite', 'CNY', 12345, 3, 1)",
+            (datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(),),
+        )
+        await db.commit()
+
     resp = client.get("/antigravity/quarantine")
     assert resp.status_code == 200
     data = resp.json()
@@ -112,6 +124,10 @@ async def test_quarantine_lists_403_accounts_with_reservation(client, storage):
     assert item["binding_released"] is True
     assert item["stopped_at"] > 0
     assert data["by_category"]["account_forbidden"] == 1
+    # 用量口径：真实聚合（success+failed），而不是被追平到池前沿的 call_count
+    assert item["tokens_7d"] == 12345
+    assert item["calls_7d"] == 4
+    assert item["usage_days"] == 7
 
 
 @pytest.mark.asyncio

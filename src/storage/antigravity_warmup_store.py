@@ -58,11 +58,18 @@ class AntigravityWarmupStore:
     async def get_antigravity_warmup(self, filename: str) -> Dict[str, Any]:
         self._ensure_initialized()
         filename = os.path.basename(filename)
+        # 一次查询同时拿到养号行与账号导入时刻：created_at 决定小时预算的 ramp 窗口，
+        # 无养号行的账号也必须能算出来（否则「没进过梯子」就永远不受预算约束）。
         async with sqlite_connect(self._db_path, single_select=True) as db:
             async with db.execute(
-                """SELECT status, level, success_count, window_started_at,
-                          next_start_at, config_json, stage_started_at
-                   FROM antigravity_warmup_accounts WHERE credential_name = ?""",
+                """SELECT COALESCE(w.status, 'off'), COALESCE(w.level, 0),
+                          COALESCE(w.success_count, 0), w.window_started_at,
+                          COALESCE(w.next_start_at, 0), COALESCE(w.config_json, '{}'),
+                          COALESCE(w.stage_started_at, 0), COALESCE(c.created_at, 0)
+                   FROM antigravity_credentials c
+                   LEFT JOIN antigravity_warmup_accounts w
+                     ON w.credential_name = c.filename
+                   WHERE c.filename = ?""",
                 (filename,),
             ) as cursor:
                 row = await cursor.fetchone()
@@ -82,7 +89,8 @@ class AntigravityWarmupStore:
             "success_count": row[2],
             "window_started_at": row[3],
             "next_start_at": row[4],
-            "stage_started_at": row[6] if len(row) > 6 else 0,
+            "stage_started_at": row[6],
+            "created_at": float(row[7] or 0),
             "config": config,
             "limits": warmup_limits(config, row[1]),
             "selectable": warmup_selectable(row[0]),
@@ -146,9 +154,10 @@ class AntigravityWarmupStore:
                     effective_config = previous_config
                     if action in {"start", "restart"}:
                         status = "warming"
-                        effective_config = normalize_warmup_config(
-                            config, base=previous_config or defaults
-                        )
+                        # start/restart 是「按当前默认值重新开始」：base 取 defaults。
+                        # 用 previous_config 当 base 会让新导入账号（导入时已被强制
+                        # 登记过一次）永远继承那份 L0 配置，面板默认值再也改不动它。
+                        effective_config = normalize_warmup_config(config, base=defaults)
                         changed = True
                     elif action == "cancel":
                         if previous_status in {"warming", "paused"}:

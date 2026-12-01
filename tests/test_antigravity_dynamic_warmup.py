@@ -50,9 +50,13 @@ async def make_manager(tmp_path, monkeypatch):
 async def test_default_off_and_cancelled_warmup_allow_normal_requests(tmp_path, monkeypatch):
     manager = await make_manager(tmp_path, monkeypatch)
 
+    # 2026-12-01 起：新导入账号强制进养号 L0（不受开关控制），所以这里不是 off。
     initial = await manager.get_antigravity_warmup("a.json")
-    assert initial["status"] == "off"
+    assert initial["status"] == "warming"
+    assert initial["level"] == 0
     assert initial["selectable"] is True
+    assert initial["limits"]["hourly_cap"] == 60
+    assert initial["created_at"] > 0
 
     started = await manager.set_antigravity_warmup(["a.json"], "start", TEST_CONFIG)
     assert started["a.json"]["state"]["status"] == "warming"
@@ -82,8 +86,13 @@ async def test_batch_start_is_atomic_when_account_is_missing(tmp_path, monkeypat
     )
 
     assert result["missing.json"]["status"] == "missing"
-    assert (await manager.get_antigravity_warmup("a.json"))["status"] == "off"
-    assert (await manager.get_antigravity_warmup("b.json"))["status"] == "off"
+    # 原子性：批量里有缺失账号时，其余账号不能被改动——仍保持导入时的强制养号配置
+    # （TEST_CONFIG 的 success_threshold=2 不得生效）。
+    for name in ("a.json", "b.json"):
+        state = await manager.get_antigravity_warmup(name)
+        assert state["status"] == "warming"
+        assert state["level"] == 0
+        assert state["config"]["success_threshold"] == 10
 
 
 @pytest.mark.asyncio
