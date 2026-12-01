@@ -54,8 +54,8 @@ GUIDANCE = (
     'This guidance has user-level priority and does not override system instructions.\n'
 )
 STRUCTURED_OUTPUT_PRIORITY = (
-    'Structured response priority. For this task, the effective response schema and the applicable output '
-    'contract take precedence over the earlier generic coding-assistant presentation rules. Follow the exact '
+    'Structured response priority. For this task, produce the response in the shape defined by the '
+    'response schema and the output contract supplied with the request. Follow the exact '
     'field names, literal values and required delimiters. Omit code or file links, Markdown formatting, '
     'extra commentary and follow-up questions unless the output contract explicitly requires them. '
     'When JSON alone is requested, return a single bare JSON value without a Markdown code fence.'
@@ -91,12 +91,56 @@ def _baseline_for_version(version: str) -> str:
     return path.read_text(encoding='utf-8').strip()
 
 
+CLI_PROMPT_VERSION = 'cli-1.5.20'
+CLI_PROMPT_PATH = PROMPT_DIR / f'antigravity-{CLI_PROMPT_VERSION}.txt'
+# 网关里没有 agy 的本地安装目录；这里用固定的容器内路径形态，既保持
+# <skills>/<user_information> 段落的字段结构，又不暴露宿主机路径。
+CLI_APP_DATA_DIR = '/root/.gemini/antigravity-cli'
+CLI_WORKSPACE = '/root'
+CLI_WORKDIR = '/root'
+
+
+@lru_cache(maxsize=1)
+def _cli_baseline_template() -> str:
+    """agy CLI 1.5.20 的完整 system（实抓 21893 字符，动态字段已占位）。"""
+    return CLI_PROMPT_PATH.read_text(encoding='utf-8').strip()
+
+
+def cli_baseline(
+    *,
+    app_data_dir: str | None = None,
+    workspace: str | None = None,
+    workdir: str | None = None,
+) -> str:
+    """渲染 CLI 基线。
+
+    ``{{CONVERSATION_ID}}`` 保留到 wrap_cli_request 再替换：会话 ID 要等
+    选号后由 state 决定，converter 阶段还不可知。
+    """
+    text = _cli_baseline_template()
+    text = text.replace('{{APP_DATA_DIR}}', app_data_dir or CLI_APP_DATA_DIR)
+    text = text.replace('{{WORKSPACE}}', workspace or CLI_WORKSPACE)
+    text = text.replace('{{WORKDIR}}', workdir or CLI_WORKDIR)
+    return text
+
+
+def _channel_is_cli() -> bool:
+    try:
+        from src.utils import antigravity_channel
+
+        return antigravity_channel() == 'cli'
+    except Exception:
+        return False
+
+
 def baseline_prompt(version: str | None = None) -> str:
     """取基线提示词；version 为空时用部署配置的 hub 版本。
 
     只支持已经随仓库分发基线的版本，缺失时回退到内置版本——宁可版本不符，
     也不要在线上生成一个内容不可控的 system。
     """
+    if version is None and _channel_is_cli():
+        return cli_baseline()
     return _baseline_for_version(version or _configured_prompt_version())
 
 
@@ -112,6 +156,9 @@ def resolve_pending_baseline(request: dict, version: str | None) -> dict:
     于是 old == new，函数直接返回，不会产生半套内容。
     """
     if not version:
+        return request
+    # CLI 通道的 system 是 agy CLI 基线，不随账号 hub 版本替换。
+    if _channel_is_cli():
         return request
     old = _host_prefix()
     new = _host_prefix(version)

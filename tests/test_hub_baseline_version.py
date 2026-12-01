@@ -27,6 +27,7 @@ def test_missing_version_falls_back_to_bundled_baseline():
 
 
 def test_version_specific_baseline_is_used_when_shipped(tmp_path, monkeypatch):
+    monkeypatch.setenv('ANTIGRAVITY_CHANNEL', 'hub')
     (tmp_path / f'antigravity-{asp.DEFAULT_PROMPT_VERSION}.txt').write_text('DEFAULT-BASELINE', encoding='utf-8')
     (tmp_path / 'antigravity-9.9.9.txt').write_text('V999-BASELINE', encoding='utf-8')
     monkeypatch.setattr(asp, 'PROMPT_DIR', Path(tmp_path))
@@ -43,6 +44,7 @@ def test_same_version_is_a_no_op_and_returns_same_object():
 
 
 def test_prefix_is_swapped_for_other_version(tmp_path, monkeypatch):
+    monkeypatch.setenv('ANTIGRAVITY_CHANNEL', 'hub')
     (tmp_path / f'antigravity-{asp.DEFAULT_PROMPT_VERSION}.txt').write_text('DEFAULT-BASELINE', encoding='utf-8')
     (tmp_path / 'antigravity-9.9.9.txt').write_text('V999-BASELINE', encoding='utf-8')
     monkeypatch.setattr(asp, 'PROMPT_DIR', Path(tmp_path))

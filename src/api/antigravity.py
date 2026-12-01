@@ -417,28 +417,38 @@ def _generate_request_id(conversation_id: str, trajectory_id: str, step: int) ->
 def _build_labels(model: str, state: AntigravitySessionState) -> Dict[str, str]:
     """构建 labels 全集，对齐真实客户端 wire schema。
 
-    2026-11 的 CLI 1.5.20 / hub 2.35.2 二进制里只剩 5 个键：cascade_id、
-    trajectory_id、request_id、last_step_index、model_enum。早期实抓（2.25.0）
-    里的 root_cascade_id、used_claude、used_claude_conservative、
-    used_non_gemini_model 在新二进制中已完全不存在（strings 精确匹配 0 次），
-    继续发送等于声明自己是已下线的构建。
+    键集以 2026-12-01 对 agy CLI 1.5.20 的实抓为准（mitm 抓
+    ``v1internal:streamGenerateContent``）：共 10 个键，按字母序输出：
 
-    model_enum 必须填服务端 fetchAvailableModels 下发的枚举名
-    （如 MODEL_PLACEHOLDER_M318），而非模型 ID——真实客户端如此。
-    步进编号从 0 开始（实抓首条 agent 请求 last_step_index=0、
-    request_id=<trajectory_id>-0；信封 requestId 末段从 1 开始）。
+        cascade_id, last_step_index, model_enum, request_id, root_cascade_id,
+        trajectory_id, trajectory_source, used_claude,
+        used_claude_conservative, used_non_gemini_model
+
+    需要纠正的历史结论：2026-11-30 的 e58e1fe 据 strings 精确匹配为 0 就把
+    root_cascade_id / used_* 收敛成 5 键——实抓证明 1.5.20 仍然发送这些键
+    （值在运行期拼装，strings 搜不到不代表不下发）。真正新增的是
+    ``trajectory_source``。
+
+    model_enum 必须填服务端 fetchAvailableModels 下发的枚举名，而非模型 ID。
+    步进编号从 0 开始；request_id 同一轨迹内恒为 <trajectory_id>-0。
     """
     from src.antigravity_model_catalog import get_model_enum
 
     label_step = max(state.step_index - 1, 0)
+    lowered = (model or "").lower()
+    is_claude = "claude" in lowered
+    is_gemini = lowered.startswith("gemini")
     return {
         "cascade_id": state.conversation_id,
-        # 官方同一轨迹内恒定为 <trajectory_id>-0（实抓 2.25.0/1.5.9 两步都是 -0），
-        # 递增属于官方不存在的形态；步进由 last_step_index 与信封 requestId 表达。
-        "request_id": f"{state.trajectory_id}-0",
-        "trajectory_id": state.trajectory_id,
         "last_step_index": str(label_step),
         "model_enum": get_model_enum(model),
+        "request_id": f"{state.trajectory_id}-0",
+        "root_cascade_id": state.conversation_id,
+        "trajectory_id": state.trajectory_id,
+        "trajectory_source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+        "used_claude": "true" if is_claude else "false",
+        "used_claude_conservative": "false",
+        "used_non_gemini_model": "false" if (is_gemini or not lowered) else "true",
     }
 
 
@@ -514,6 +524,21 @@ async def wrap_cli_request(
         inner.pop("session_id", None)
         inner["session_id"] = state.session_id
         inner["labels"] = _build_labels(model, state)
+
+        # CLI 基线的 <user_information> 里有会话/数据目录占位，只有选号后
+        # 才知道 cascade，故在此渲染掉；留字面量会显得不像官方客户端。
+        instruction = inner.get("systemInstruction")
+        if isinstance(instruction, dict):
+            parts = instruction.get("parts")
+            if isinstance(parts, list):
+                for part in parts:
+                    if not isinstance(part, dict):
+                        continue
+                    text = part.get("text")
+                    if isinstance(text, str) and "{{" in text:
+                        part["text"] = (
+                            text.replace("{{CONVERSATION_ID}}", state.conversation_id)
+                        )
 
         # generationConfig 默认值按模型目录补齐，对齐真实 agent 请求
         # （真实客户端恒发 maxOutputTokens + thinkingConfig；客户端已指定的保留）。

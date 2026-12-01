@@ -98,6 +98,7 @@ class StorageBackend(Protocol):
     async def import_proxy_group_nodes(self, group_id: int, nodes: List[Dict[str, str]], replace: bool = False) -> Dict[str, Any]: ...
     async def select_proxy_group_node(self, group_id: int, advance: bool = True) -> Optional[Dict[str, Any]]: ...
     async def list_free_proxy_import_nodes(self, group_id: int) -> List[Tuple[int, str]]: ...
+    async def count_proxy_import_nodes_held_by_reservations(self, group_id: int) -> int: ...
     async def reserve_proxy_import_node(self, group_id: int, node_id: int, proxy_url: str, egress_ip: str, lease_id: str) -> bool: ...
     async def release_proxy_import_node(self, lease_id: str) -> None: ...
     async def resolve_credential_network(self, filename: str, mode: str = "antigravity") -> Dict[str, Any]: ...
@@ -111,6 +112,7 @@ class StorageBackend(Protocol):
     async def recover_expired_transient_holds(self) -> list[str]: ...
     async def detach_antigravity_egress(self, filename: str, cooldown_seconds: int = 300) -> Dict[str, Any]: ...
     async def reserve_antigravity_egress(self, credential_name: str, egress_ip: str, reason: str = "account_deleted", *, expires_at: Optional[float] = None) -> float: ...
+    async def release_antigravity_egress_reservations(self, *, egress_ips: Optional[List[str]] = None, reasons: Optional[List[str]] = None, release_all: bool = False, now: Optional[float] = None) -> List[Dict[str, Any]]: ...
     async def proxy_pool_overview(self) -> Dict[str, Any]: ...
     async def list_quarantine_accounts(self, limit: int = 500) -> List[Dict[str, Any]]: ...
     async def antigravity_ban_age_samples(self, limit: int = 5000) -> Dict[str, Any]: ...
@@ -396,6 +398,17 @@ class StorageAdapter:
             credential_name, egress_ip, reason, expires_at=expires_at
         )
 
+    async def release_antigravity_egress_reservations(
+        self, *, egress_ips: Optional[List[str]] = None,
+        reasons: Optional[List[str]] = None, release_all: bool = False,
+        now: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        """End retention holds early so those exits can be imported again."""
+        self._ensure_initialized()
+        return await self._backend.release_antigravity_egress_reservations(
+            egress_ips=egress_ips, reasons=reasons, release_all=release_all, now=now,
+        )
+
     async def disabled_token_refresh_candidates(
         self, limit: int = 200, *, exclude_quarantined: bool = True
     ) -> List[str]:
@@ -473,6 +486,17 @@ class StorageAdapter:
     async def list_free_proxy_import_nodes(self, group_id: int) -> List[Tuple[int, str]]:
         self._ensure_initialized()
         return await self._backend.list_free_proxy_import_nodes(group_id)
+
+    async def count_proxy_import_nodes_held_by_reservations(self, group_id: int) -> int:
+        """Count importable nodes still inside a deleted account's 7-day hold.
+
+        The panel import path calls this whenever the free list is empty, so the
+        adapter must delegate it: a missing entry turned every exhausted-pool
+        import into a generic AttributeError instead of the real "reserved"
+        reason.
+        """
+        self._ensure_initialized()
+        return await self._backend.count_proxy_import_nodes_held_by_reservations(group_id)
 
     async def reserve_proxy_import_node(
         self, group_id: int, node_id: int, proxy_url: str, egress_ip: str, lease_id: str,

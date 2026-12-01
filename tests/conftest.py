@@ -33,3 +33,50 @@ def _reset_capacity_windows():
     reset_capacity_windows()
     yield
     reset_capacity_windows()
+
+
+@pytest.fixture(autouse=True)
+def _disable_telemetry_heartbeat(monkeypatch):
+    """遥测心跳按随机概率附带；测试里固定为 0，避免断言随随机数抖动。
+
+    需要验证心跳的用例自行 monkeypatch 成 1.0。
+    """
+    try:
+        import src.antigravity_telemetry as telemetry
+
+        monkeypatch.setattr(telemetry, "HEARTBEAT_PROBABILITY", 0.0, raising=False)
+    except Exception:
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _disable_telemetry_snapshot(monkeypatch):
+    """会话快照同样按概率发送；测试里固定为 0，避免事件数抖动。"""
+    try:
+        import src.antigravity_telemetry as telemetry
+
+        monkeypatch.setattr(telemetry, "SNAPSHOT_PROBABILITY", 0.0, raising=False)
+    except Exception:
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _reset_telemetry_account_cache():
+    """遥测账号/国家缓存在模块级；每个用例前后清空，避免跨用例污染。"""
+    try:
+        import src.antigravity_telemetry as telemetry
+
+        telemetry._ACCOUNT_CACHE.clear()
+        telemetry._COUNTRY_INFLIGHT.clear()
+    except Exception:
+        pass
+    yield
+    try:
+        import src.antigravity_telemetry as telemetry
+
+        telemetry._ACCOUNT_CACHE.clear()
+        telemetry._COUNTRY_INFLIGHT.clear()
+    except Exception:
+        pass

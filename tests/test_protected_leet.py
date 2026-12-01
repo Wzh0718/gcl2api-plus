@@ -388,7 +388,9 @@ async def test_structured_host_priority_and_selective_leet(as_user, native_schem
     payload, _ = await wrap_cli_request(prepared, request['model'], 'project')
     upstream = payload['request']
     parts = upstream['systemInstruction']['parts']
-    assert parts[0]['text'] == baseline_prompt() + '\n\n' + BRIDGE
+    # CLI 基线的 <user_information> 在 wrap 阶段用真实 cascade 渲染掉占位符
+    expected_host = baseline_prompt().replace('{{CONVERSATION_ID}}', upstream['labels']['cascade_id'])
+    assert parts[0]['text'] == expected_host + '\n\n' + BRIDGE
     priority = parts[1]['text']
     assert priority.startswith('Structured response priority.')
     assert 'file links' in priority and 'Markdown' in priority and 'follow-up questions' in priority
