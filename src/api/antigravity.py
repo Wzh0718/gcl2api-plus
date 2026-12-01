@@ -1762,6 +1762,18 @@ async def _stream_request_inner(
             transport="antigravity",
             **({"first_output_deadline": deadline} if deadline else {}),
         )
+        # 遥测采集点放在实际发送处：@observe_stream 装饰的是 stream_post_async，
+        # 但流式链路上 begin() 没有被调用（2026-12-01 实测：流式 200 而遥测零事件，
+        # 非流式正常）。这里直接持有 attempt，不依赖装饰器层的参数转发。
+        telemetry_attempt = None
+        telemetry_status = None
+        try:
+            from src.antigravity_telemetry import telemetry_service
+
+            telemetry_attempt = await telemetry_service.begin(
+                target_url, final_payload, auth_headers, proxy_url, "antigravity")
+        except Exception as exc:  # noqa: BLE001 - 采集失败不得影响生成
+            log.debug(f"[TELEMETRY] begin 异常: {type(exc).__name__}: {exc}")
         slot_acquired = False
         admission = None
         try:
@@ -1804,8 +1816,14 @@ async def _stream_request_inner(
             if deadline is not None:
                 output = gate_first_output(stream, deadline.timer, next_model)
             async for chunk in output:
+                if telemetry_attempt is not None:
+                    try:
+                        telemetry_attempt.observe(chunk)
+                    except Exception:  # noqa: BLE001
+                        pass
                 # 判断是否是Response对象
                 if isinstance(chunk, Response):
+                    telemetry_status = chunk.status_code
                     if success_recorded and not image_request:
                         max_retries = attempt
                     status_code = chunk.status_code
@@ -2326,6 +2344,13 @@ async def _stream_request_inner(
                         release_credential_slot(slot_holder)
                         await release_dynamic_warmup_slot(slot_holder)
                 finally:
+                    if telemetry_attempt is not None:
+                        try:
+                            if telemetry_status is None:
+                                telemetry_status = 200
+                            telemetry_attempt.finish(telemetry_status)
+                        except Exception:  # noqa: BLE001
+                            pass
                     await aclose_quietly(stream, "[ANTIGRAVITY STREAM]")
 
     # 所有重试均已耗尽（while 循环正常结束），返回最后记录的错误
