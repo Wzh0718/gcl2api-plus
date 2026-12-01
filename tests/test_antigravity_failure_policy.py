@@ -393,9 +393,16 @@ async def _make_manager(tmp_path, monkeypatch, names=("a.json",)):
 
 
 @pytest.mark.asyncio
-async def test_expired_hold_still_starts_warmup_after_a_success(tmp_path, monkeypatch):
-    """窗口内的成功会清计数；到期恢复不能因此漏掉这个账号。"""
+async def test_expired_hold_returns_to_rotation_without_warmup(tmp_path, monkeypatch):
+    """5xx 冷却到期：清零窗口、直接回到轮转，不再把账号按进养号 level 0。
+
+    2026-12-01 变更：养号只服务于**新导入账号**（导入即强制 L0 + 小时预算），
+    5xx 抖动不该顺带把老号降速。
+    """
     manager = await _make_manager(tmp_path, monkeypatch)
+
+    # 账号在导入时已被强制登记为 warming L0；把它推到 active，模拟「养号已完成的老号」。
+    await manager.set_antigravity_warmup(["a.json"], "complete")
 
     await manager.hold_antigravity_transient("a.json", seconds=43200, status_code=500)
     # 面板「消息测试」/ 在飞请求成功：计数清零，窗口保持。
@@ -412,7 +419,7 @@ async def test_expired_hold_still_starts_warmup_after_a_success(tmp_path, monkey
 
     recovered = await manager.recover_expired_transient_holds()
 
-    assert recovered == ["a.json"], "到期窗口必须被清掉并转入养号"
+    assert recovered == ["a.json"], "到期窗口必须被清掉"
     async with __import__("src.storage.sqlite_pragmas", fromlist=["connect"]).connect(
         manager._db_path
     ) as db:
@@ -432,8 +439,8 @@ async def test_expired_hold_still_starts_warmup_after_a_success(tmp_path, monkey
     assert hold_until == 0
     assert count == 0
     assert disabled == 0
-    assert warmup is not None, "到期账号必须进入 warmup，而不是满速回到轮转"
-    assert warmup[1] == 0, "从 level 0（并发 1 / 间隔 5s）起步"
+    assert warmup is not None
+    assert warmup[0] == "active", "5xx 到期不得把账号重新按回养号"
 
 
 @pytest.mark.asyncio

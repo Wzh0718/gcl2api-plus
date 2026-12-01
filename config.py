@@ -96,7 +96,6 @@ ENV_MAPPINGS = {
 
 ENV_MAPPINGS["CALL_CONTENT_CAPTURE_ENABLED"] = "call_content_capture_enabled"
 ENV_MAPPINGS["ANTIGRAVITY_RELAY_HOLD_SECONDS"] = "antigravity_relay_hold_seconds"
-ENV_MAPPINGS["ANTIGRAVITY_WARMUP_AUTO_ENROLL_NEW_ACCOUNTS"] = "antigravity_warmup_auto_enroll_new_accounts"
 
 # ====================== 远程图片内联策略 ======================
 # all: 所有第三方 http(s) 图片一律下载后内联（历史默认）
@@ -1462,19 +1461,6 @@ async def get_antigravity_warmup_exclude_l0() -> bool:
     if env_value is not None:
         return env_value.lower() in ("true", "1", "yes", "on")
     return bool(await get_config_value("antigravity_warmup_exclude_l0", False))
-
-
-async def get_antigravity_warmup_auto_enroll_new_accounts() -> bool:
-    """新导入的账号是否自动进入养号（L0）。
-
-    默认开启：养号是硬性要求，不能靠人工记得点「批量开启养号」。导入成功后
-    立即入队 L0（并发 1 / 间隔 5s），由养号阶梯逐档放量。面板「养号设置」里
-    有对应开关，可临时关掉（例如批量补号需要让新号立刻承接流量时）。
-    """
-    env_value = os.getenv("ANTIGRAVITY_WARMUP_AUTO_ENROLL_NEW_ACCOUNTS")
-    if env_value is not None:
-        return env_value.lower() in ("true", "1", "yes", "on")
-    return bool(await get_config_value("antigravity_warmup_auto_enroll_new_accounts", True))
 
 
 def _parse_number_list(raw, *, default, minimum):

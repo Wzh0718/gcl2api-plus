@@ -80,3 +80,36 @@ def _reset_telemetry_account_cache():
         telemetry._COUNTRY_INFLIGHT.clear()
     except Exception:
         pass
+
+
+@pytest.fixture(autouse=True)
+def _reset_global_storage_adapter():
+    """全局存储适配器不能跨用例存活。
+
+    `get_storage_adapter()` 在第一次调用时把 ``CREDENTIALS_DIR`` 固化进 backend，
+    之后 ``initialize()`` 直接短路。于是任何一个用例先把全局适配器初始化到自己的
+    tmp 目录后，后续用例会读到别的用例的库——2026-12-01 新增「导入即强制养号」
+    后，残留库里 a.json 是 ``warming``，把无关的 pacing 用例打成了 429。
+    """
+    yield
+    from src import storage_adapter as _adapter
+
+    adapter = getattr(_adapter, "_storage_adapter", None)
+    if adapter is not None:
+        try:
+            import asyncio
+
+            asyncio.run(adapter.close())
+        except Exception:
+            pass
+    _adapter._storage_adapter = None
+
+
+@pytest.fixture(autouse=True)
+def _reset_warmup_budget():
+    """养号小时预算是进程内全局计数，每个用例前后清空。"""
+    from src.antigravity_warmup_budget import _reset_memory_for_tests
+
+    _reset_memory_for_tests()
+    yield
+    _reset_memory_for_tests()

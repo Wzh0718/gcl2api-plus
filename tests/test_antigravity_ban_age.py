@@ -138,6 +138,14 @@ async def test_distribution_splits_warmed_accounts_from_unwarmed(storage):
     await storage.set_antigravity_warmup(["warmed.json"], "start")
     await storage.set_antigravity_warmup(["cancelled.json"], "start")
     await storage.set_antigravity_warmup(["cancelled.json"], "cancel")
+    # 「养过号」判定看是否真的走过阶梯（升过档 / 有过本档成功），不是「有没有 warmup 行」：
+    # 2026-12-01 起新号导入即强制登记 L0，按后者判会让对照组消失。
+    async with aiosqlite.connect(str(storage._db_path)) as db:
+        await db.execute(
+            "UPDATE antigravity_warmup_accounts SET level = 1, success_count = 20 "
+            "WHERE credential_name IN ('warmed.json', 'cancelled.json')"
+        )
+        await db.commit()
 
     data = await storage.antigravity_ban_age_samples()
     flags = [row["warmed"] for row in data["samples"]]
@@ -174,6 +182,13 @@ async def test_missing_coverage_keeps_warmed_split(storage):
     await _seed(storage, "raw-legacy.json", created=1_700_000_000.0,
                 banned_after=None, disabled=True)
     await storage.set_antigravity_warmup(["warmed-legacy.json"], "start")
+
+    async with aiosqlite.connect(str(storage._db_path)) as db:
+        await db.execute(
+            "UPDATE antigravity_warmup_accounts SET level = 1, success_count = 20 "
+            "WHERE credential_name = 'warmed-legacy.json'"
+        )
+        await db.commit()
 
     data = await storage.antigravity_ban_age_samples()
     assert data["samples"] == []
