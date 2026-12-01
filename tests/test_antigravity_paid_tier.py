@@ -57,6 +57,11 @@ def _mock_load_code_assist(monkeypatch, response=None, exc=None):
         (None, "Antigravity Starter Quota", "free"),
         ("g1-pro-tier", "Google AI Pro", "paid"),
         ("helium-tier", None, "paid"),
+        # Google AI Plus：id=g1-plus-tier，name 仍是 Antigravity Starter Quota
+        ("g1-plus-tier", "Antigravity Starter Quota", "paid"),
+        ("g1-plus-tier", None, "paid"),
+        ("future-tier", "Google AI Plus", "paid"),
+        ("g1-free-tier", None, "free"),
         ("g1-pro-tier", "Antigravity Starter Quota", "paid"),
         ("free-tier", "Google AI Ultra", "free"),
         ("standard-tier", "Standard", "paid"),
@@ -127,6 +132,26 @@ async def test_paid_tier_starter_quota_without_snapshot_no_conflict(monkeypatch)
     result = await antigravity_module.fetch_paid_tier_info("token")
     assert result["snapshot_conflict"] is False
     assert result["stored_tier"] is None
+
+
+@pytest.mark.asyncio
+async def test_paid_tier_plus_marks_paid_despite_starter_name(monkeypatch):
+    """Google AI Plus 共用 Starter Quota 名字，但 id 决定它是付费档。"""
+    _mock_load_code_assist(
+        monkeypatch,
+        _FakeResponse(
+            200,
+            {"paidTier": {"id": "g1-plus-tier", "name": "Antigravity Starter Quota"}},
+        ),
+    )
+    result = await antigravity_module.fetch_paid_tier_info("token", stored_tier="free")
+    assert result == {
+        "id": "g1-plus-tier",
+        "name": "Antigravity Starter Quota",
+        "kind": "paid",
+        "snapshot_conflict": False,
+        "stored_tier": "free",
+    }
 
 
 @pytest.mark.asyncio

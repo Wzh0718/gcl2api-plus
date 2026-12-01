@@ -1661,6 +1661,12 @@ textarea:disabled,
     border: 1px solid #ffcc80;
 }
 
+.tier-badge.tier-plus {
+    background: #ede7f6;
+    color: #4527a0;
+    border: 1px solid #b39ddb;
+}
+
 .tier-badge.tier-pro {
     background: #e3f2fd;
     color: #1565c0;
