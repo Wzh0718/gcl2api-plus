@@ -95,6 +95,8 @@ def _wire_tier(value) -> str:
     raw = str(value or "").strip().lower()
     if not raw:
         return ""
+    if raw in {"plus", "g1-plus-tier"}:
+        return "g1-plus-tier"
     if raw in {"pro", "paid", "ultra"}:
         return "g1-pro-tier"
     if raw in {"free", "free-tier", "free_tier"}:
@@ -464,7 +466,13 @@ class TelemetryService:
             inner = payload.get("request") or {}
             if payload.get("requestType") == "agent":
                 from src.api.antigravity import _derive_session_id
-                if inner.get("sessionId") != _derive_session_id("", account["filename"]):
+                # 信封在 863364d 之后只有 snake_case 的 session_id（camelCase 会被
+                # 显式 pop 掉）；这里继续读 sessionId 会让每个 agent 请求都判不等，
+                # 整条事件被静默丢弃。两种写法都接受，优先 snake_case。
+                sent_session = inner.get("session_id")
+                if sent_session is None:
+                    sent_session = inner.get("sessionId")
+                if sent_session != _derive_session_id("", account["filename"]):
                     return None
             snapshot = AccountSnapshot(account["account_id"], account["filename"], account["subject_ref"],
                                        account["installation_id"], account["policy_revision"], account["mode"],

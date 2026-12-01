@@ -730,7 +730,7 @@ class PSQLManager:
                     if mode != "geminicli":
                         summary["enable_credit"] = bool(row["enable_credit"]) if row["enable_credit"] is not None else False
 
-                    if tier_filter and tier_filter in ("free", "pro", "ultra"):
+                    if tier_filter and tier_filter in ("free", "plus", "pro", "ultra"):
                         if summary["tier"] != tier_filter:
                             continue
 
