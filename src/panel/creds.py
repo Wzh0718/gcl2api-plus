@@ -29,7 +29,12 @@ from src.utils import verify_panel_token, GEMINICLI_USER_AGENT, get_antigravity_
 from src.api.antigravity import fetch_quota_info, fetch_paid_tier_info
 from src.google_oauth_api import Credentials, ProjectEligibilityError, fetch_project_id_and_tier, get_user_projects, select_default_project, enable_required_apis
 from src.proxy_groups import proxy_argument_from_network
-from config import get_code_assist_endpoint, get_antigravity_api_url, get_antigravity_account_concurrency
+from config import (
+    get_code_assist_endpoint,
+    get_antigravity_api_url,
+    get_antigravity_account_concurrency,
+    get_antigravity_warmup_auto_enroll_new_accounts,
+)
 from .utils import validate_mode
 
 
@@ -40,6 +45,34 @@ router = APIRouter(prefix="/creds", tags=["credentials"])
 # =============================================================================
 # 工具函数 (Helper Functions)
 # =============================================================================
+
+
+async def _antigravity_credential_exists(filename: str) -> bool:
+    """上传前判断是否覆盖已有账号：只有新号才自动进养号。"""
+    storage = await get_storage_adapter()
+    try:
+        return bool(await storage._backend.get_credential(filename, mode="antigravity"))
+    except Exception as exc:  # noqa: BLE001 - 读失败按“已存在”处理，避免把重新导入当新号
+        log.warning(f"[WARMUP AUTO ENROLL] 读取 {filename} 失败，按已存在处理: {type(exc).__name__}: {exc}")
+        return True
+
+
+async def _auto_enroll_new_antigravity_account(filename: str) -> None:
+    """新导入的 Antigravity 账号直接进养号 L0。
+
+    养号是硬性要求：导入完成就必须进入阶梯（并发 1 / 间隔 5s），不能等人工
+    去面板点「批量开启养号」。失败只记日志，不影响导入结果本身。
+    """
+    try:
+        if not await get_antigravity_warmup_auto_enroll_new_accounts():
+            return
+        storage = await get_storage_adapter()
+        if not hasattr(storage._backend, "set_antigravity_warmup"):
+            return
+        await storage._backend.set_antigravity_warmup([filename], "start", None)
+        log.info(f"[WARMUP AUTO ENROLL] 新账号 {filename} 已进入养号 L0")
+    except Exception as exc:  # noqa: BLE001 - 养号登记失败不应回滚已导入的凭证
+        log.warning(f"[WARMUP AUTO ENROLL] {filename} 进入养号失败: {type(exc).__name__}: {exc}")
 
 
 async def extract_json_files_from_zip(zip_file: UploadFile) -> List[dict]:
@@ -193,7 +226,11 @@ async def upload_credentials_common(
 
                 # 根据凭证类型调用不同的添加方法
                 if mode == "antigravity":
+                    # 先判断是否新号：养号只对首次导入生效，覆盖导入不动已有进度。
+                    is_new = not await _antigravity_credential_exists(filename)
                     await credential_manager.add_antigravity_credential(filename, credential_data)
+                    if is_new:
+                        await _auto_enroll_new_antigravity_account(filename)
                 else:
                     await credential_manager.add_credential(filename, credential_data)
 

@@ -150,6 +150,11 @@ async def get_config(token: str = Depends(verify_panel_token)):
         current_config["antigravity_quota_guard_enabled"] = await config.get_antigravity_quota_guard_enabled()
         current_config["antigravity_quota_guard_threshold"] = await config.get_antigravity_quota_guard_threshold()
 
+        # Antigravity 动态养号：新号是否自动进 L0（2026-11-30 起默认开启）
+        current_config["antigravity_warmup_auto_enroll_new_accounts"] = (
+            await config.get_antigravity_warmup_auto_enroll_new_accounts()
+        )
+
         # Antigravity 403封禁账号定期复检配置
         current_config["antigravity_403_recheck_enabled"] = await config.get_antigravity_403_recheck_enabled()
         current_config["antigravity_403_recheck_interval"] = await config.get_antigravity_403_recheck_interval()
