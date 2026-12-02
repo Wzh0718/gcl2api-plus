@@ -124,7 +124,7 @@ def _body(model=LITE):
 
 @pytest.mark.asyncio
 async def test_non_stream_capacity_503_falls_back_to_next_model(monkeypatch):
-    """换号与原号补试都用完仍 503：换到链上下一个模型，而不是把 503 交回去。"""
+    """首次容量 503 即换到链上下一个模型，不重复请求同模型。"""
     _patch_common(monkeypatch, [LITE, FLASH])
     _one_credential(monkeypatch)
 
@@ -141,17 +141,13 @@ async def test_non_stream_capacity_503_falls_back_to_next_model(monkeypatch):
     resp = await agy.non_stream_request(_body())
 
     assert resp.status_code == 200
-    # 原号 + 原号补试都在 LITE 上，然后才降级
-    assert sent == [LITE, LITE, FLASH]
+    # 首次容量拒绝直接降级，不在同模型上追加尝试
+    assert sent == [LITE, FLASH]
 
 
 @pytest.mark.asyncio
-async def test_capacity_503_on_two_accounts_triggers_chain_fallback(monkeypatch):
-    """A 503、换号后 B 也 503：这才判成模型级窗口，第 3 次改投降级模型。
-
-    账号级 503 才值得在同一模型上继续换号；两个不同账号在同一模型上都拿到
-    容量 503，换第三个号同样不会成功，直接走降级链。
-    """
+async def test_capacity_503_skips_alternate_account_with_fast_chain(monkeypatch):
+    """首次明确容量 503 就跳过备选账号，直接改投下一模型。"""
     records = _patch_common(monkeypatch, [LITE, FLASH])
     creds = {
         "a.json": {"access_token": "token-a", "project_id": "proj", "user_email": "a@gmail.com"},
@@ -184,8 +180,7 @@ async def test_capacity_503_on_two_accounts_triggers_chain_fallback(monkeypatch)
     assert resp.status_code == 200
     assert sent == [
         (LITE, "token-a"),   # 原号
-        (LITE, "token-b"),   # 换号：同一模型第二个账号
-        (FLASH, "token-a"),  # 两个账号都 503 → 改投降级模型，账号重新按轮转选
+        (FLASH, "token-a"),  # 首次 503 → 改投降级模型，账号重新按轮转选
     ]
     # 监控据此区分「网关改投」与「上游路由」：这次只有一个网关跳
     assert records[-1]["model_fallback"] == {
@@ -244,8 +239,8 @@ async def test_non_stream_entry_skips_model_in_capacity_window(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_non_stream_account_level_503_still_swaps_account(monkeypatch):
-    """账号级 503（无容量标记）不降级：保持换号语义。"""
+async def test_non_stream_account_level_503_exhaustion_continues_chain(monkeypatch):
+    """账号级 503 保留换号，耗尽后可继续降级。"""
     _patch_common(monkeypatch, [LITE, FLASH])
     _one_credential(monkeypatch)
 
@@ -260,8 +255,8 @@ async def test_non_stream_account_level_503_still_swaps_account(monkeypatch):
     resp = await agy.non_stream_request(_body())
 
     assert resp.status_code == 503
-    # 账号级 503 仍然在同一个模型上按退避重试，不降级、不记容量窗口
-    assert set(sent) == {LITE}
+    # 账号级 503 换号耗尽后降级，但不误记模型容量窗口
+    assert set(sent) == {LITE, FLASH}
     assert "retry-after" not in resp.headers
     assert capacity_window_remaining(LITE) == 0
 
@@ -284,7 +279,7 @@ async def test_stream_capacity_503_falls_back_to_next_model(monkeypatch):
 
     chunks = [item async for item in agy.stream_request(_body())]
 
-    assert sent == [LITE, LITE, FLASH]
+    assert sent == [LITE, FLASH]
     assert records[-1]["model_fallback"]["events"] == [
         {"reason": "capacity_503", "from": LITE, "to": FLASH}
     ]

@@ -12,21 +12,48 @@ from fastapi import Response
 class FirstOutputTimeoutError(TimeoutError):
     """当前模型在截止时间前没有输出，调用方可以转向链内下一项。"""
 
-    def __init__(self, next_model: str) -> None:
+    def __init__(self, next_model: str | None) -> None:
         super().__init__(next_model)
         self.next_model = next_model
+
+
+class FirstOutputBudget:
+    """One model's first-output budget survives account changes and retry sleeps."""
+
+    def __init__(self, seconds: float, *, wait_for_error_body: bool = False):
+        self.wait_for_error_body = wait_for_error_body
+        self.seconds = seconds
+        self.expires_at = None
+
+    def deadline(self):
+        return FirstOutputDeadline(self.seconds, budget=self)
+
+    def remaining(self) -> float:
+        if self.expires_at is None:
+            return self.seconds
+        return max(0.0, self.expires_at - asyncio.get_running_loop().time())
 
 
 class FirstOutputDeadline:
     """单次上游尝试等待首次有效返回的计时器，不计本地准备时间。"""
 
-    def __init__(self, seconds: float) -> None:
+    def __init__(self, seconds: float, *, budget=None) -> None:
         self.seconds = seconds
+        self.budget = budget
         self.timer = asyncio.timeout(None)
 
     def start(self) -> None:
         """由传输层在发出 HTTP 请求前启动。"""
-        self.timer.reschedule(asyncio.get_running_loop().time() + self.seconds)
+        expires_at = asyncio.get_running_loop().time() + self.seconds
+        if self.budget is not None:
+            if self.budget.expires_at is None:
+                self.budget.expires_at = expires_at
+            expires_at = self.budget.expires_at
+        self.timer.reschedule(expires_at)
+
+    @property
+    def wait_for_error_body(self) -> bool:
+        return bool(self.budget and self.budget.wait_for_error_body)
 
     def stop(self) -> None:
         """结束等待；后续读取、转发和资源释放不受延迟阈值限制。"""
@@ -40,11 +67,11 @@ async def buffered_post(client, method, url, deadline, **kwargs):
     try:
         async with client.stream(method, url, **kwargs) as response:
             try:
-                if response.status_code != 200:
+                if response.status_code != 200 and not deadline.wait_for_error_body:
                     deadline.stop()
                 body = bytearray()
                 async for chunk in response.aiter_bytes():
-                    if deadline.timer.when() is not None and chunk.strip():
+                    if deadline.timer.when() is not None and chunk.strip() and (response.status_code == 200 or not deadline.wait_for_error_body):
                         deadline.stop()
                     body.extend(chunk)
                 headers = [

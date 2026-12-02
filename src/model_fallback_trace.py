@@ -27,6 +27,9 @@ REASON_LABELS = {
     REASON_NO_CREDENTIAL: "无可用账号",
     REASON_TTFT_TIMEOUT: "首字超时",
     REASON_CAPACITY_503: "容量 503",
+    "transport_error": "上游连接失败",
+    "local_admission": "账号准入失败",
+    "retry_exhausted": "换号重试耗尽",
 }
 
 
