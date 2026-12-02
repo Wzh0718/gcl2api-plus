@@ -136,7 +136,7 @@ CREATE TABLE api_keys (
                 last_reset_at DOUBLE PRECISION,
                 revoked_at DOUBLE PRECISION,
                 created_at DOUBLE PRECISION NOT NULL DEFAULT (floor(extract(epoch FROM statement_timestamp()))),
-                updated_at DOUBLE PRECISION NOT NULL DEFAULT (floor(extract(epoch FROM statement_timestamp()))), claude_credential_name TEXT NOT NULL DEFAULT '', prompt_fusion_mode TEXT NOT NULL DEFAULT 'inherit', allowed_model TEXT NOT NULL DEFAULT '', limit_enabled BIGINT NOT NULL DEFAULT 0, day_rpm BIGINT, day_total BIGINT, night_rpm BIGINT, night_total BIGINT, limit_period_start DOUBLE PRECISION, limit_period_used BIGINT NOT NULL DEFAULT 0,
+                updated_at DOUBLE PRECISION NOT NULL DEFAULT (floor(extract(epoch FROM statement_timestamp()))), claude_credential_name TEXT NOT NULL DEFAULT '', prompt_fusion_mode TEXT NOT NULL DEFAULT 'inherit', allowed_model TEXT NOT NULL DEFAULT '', thinking_policy TEXT NOT NULL DEFAULT 'inherit', limit_enabled BIGINT NOT NULL DEFAULT 0, day_rpm BIGINT, day_total BIGINT, night_rpm BIGINT, night_total BIGINT, limit_period_start DOUBLE PRECISION, limit_period_used BIGINT NOT NULL DEFAULT 0,
                 CHECK(
                     (kind = 'environment' AND secret_hash IS NULL)
                     OR (kind = 'managed' AND secret_hash IS NOT NULL)

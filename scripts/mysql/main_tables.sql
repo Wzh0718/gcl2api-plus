@@ -212,6 +212,7 @@ CREATE TABLE IF NOT EXISTS `api_keys` (
   `claude_credential_name` LONGTEXT NOT NULL DEFAULT (''),
   `prompt_fusion_mode` LONGTEXT NOT NULL DEFAULT ('inherit'),
   `allowed_model` LONGTEXT NOT NULL DEFAULT (''),
+  `thinking_policy` LONGTEXT NOT NULL DEFAULT ('inherit'),
   `limit_enabled` BIGINT NOT NULL DEFAULT 0,
   `day_rpm` BIGINT,
   `day_total` BIGINT,
