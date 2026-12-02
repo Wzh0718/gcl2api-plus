@@ -757,10 +757,17 @@ _FAMILY_TIER_TABLE = {
         "MEDIUM": "-medium", "LOW": "-low", "MINIMAL": "-low",
         "EXTRA-LOW": "-low",
     },
-    # 4 系内测模型：上游 only 下发 -disabled 变体，裸名显式落到该 ID，
-    # 让上游返回明确错误而不是在网关侧枚举解析失败。
-    "gemini-4-carbon": {"DEFAULT": "-disabled"},
-    "gemini-4-neon": {"DEFAULT": "-disabled"},
+    # 4 系其余成员（生产账号池并集）：carbon 有 low/medium/high，
+    # neon 另有 xhigh；裸名默认 -high。`-disabled` 变体仍可显式请求并透传。
+    "gemini-4-carbon": {
+        "DEFAULT": "-high", "HIGH": "-high", "MEDIUM": "-medium",
+        "LOW": "-low", "MINIMAL": "-low", "EXTRA-LOW": "-low",
+    },
+    "gemini-4-neon": {
+        "DEFAULT": "-high", "HIGH": "-high", "XHIGH": "-xhigh",
+        "MEDIUM": "-medium", "LOW": "-low", "MINIMAL": "-low",
+        "EXTRA-LOW": "-low",
+    },
 }
 
 # 上游 exact ID 的档位后缀（长后缀在前，避免 -low 吃掉 -extra-low）
@@ -802,6 +809,18 @@ def map_antigravity_gemini_model(
     for suffix in _UPSTREAM_TIER_SUFFIXES:
         if search_stripped.endswith(suffix):
             base = search_stripped[: -len(suffix)]
+            tiers = _FAMILY_TIER_TABLE.get(base)
+            # 4 系档位以生产目录为准：家族未登记的档位（如 carbon 没有 -xhigh）
+            # 回落到默认档，避免透传到不存在的 ID 后在枚举解析处失败。
+            if (
+                policy == "auto"
+                and tiers is not None
+                and base.startswith("gemini-4-")
+                and not suffix.startswith("-tiered")
+                and suffix not in set(tiers.values())
+            ):
+                mapped = f"{base}{tiers['DEFAULT']}"
+                return _SPECIAL_TIER_OVERRIDES.get(mapped, mapped)
             if policy != "auto":
                 tiers = _FAMILY_TIER_TABLE.get(base)
                 if tiers is not None:

@@ -219,11 +219,33 @@ class TestHydrogenFour:
         out = await normalize_gemini_request(_request("gemini-4-hydrogen-xhigh"), mode="antigravity")
         assert out["model"] == "gemini-4-hydrogen-low"
 
-    def test_preview_models_fall_back_to_disabled_ids(self):
+    def test_carbon_and_neon_default_to_high_tier(self):
         from src.converter.gemini_fix import map_antigravity_gemini_model
         from src.antigravity_model_catalog import get_model_enum
 
-        assert map_antigravity_gemini_model("gemini-4-carbon", None, None) == "gemini-4-carbon-disabled"
-        assert map_antigravity_gemini_model("gemini-4-neon", None, None) == "gemini-4-neon-disabled"
+        assert map_antigravity_gemini_model("gemini-4-carbon", None, None) == "gemini-4-carbon-high"
+        assert map_antigravity_gemini_model("gemini-4-neon", None, None) == "gemini-4-neon-high"
+        assert get_model_enum("gemini-4-carbon-high") == "MODEL_PLACEHOLDER_M427"
+        assert get_model_enum("gemini-4-neon-high") == "MODEL_PLACEHOLDER_M532"
+
+    def test_carbon_explicit_disabled_id_still_passes_through(self):
+        from src.converter.gemini_fix import map_antigravity_gemini_model
+        from src.antigravity_model_catalog import get_model_enum
+
+        assert map_antigravity_gemini_model("gemini-4-carbon-disabled", None, None) == "gemini-4-carbon-disabled"
         assert get_model_enum("gemini-4-carbon-disabled") == "MODEL_PLACEHOLDER_M670"
-        assert get_model_enum("gemini-4-neon-disabled") == "MODEL_PLACEHOLDER_M536"
+
+    def test_unregistered_four_tier_falls_back_to_default(self):
+        from src.converter.gemini_fix import map_antigravity_gemini_model
+
+        # carbon 上游没有 xhigh 档，回落到 -high，而不是透传到不存在的 ID
+        assert map_antigravity_gemini_model("gemini-4-carbon-xhigh", None, None) == "gemini-4-carbon-high"
+        assert map_antigravity_gemini_model("gemini-4-neon-xhigh", None, None) == "gemini-4-neon-xhigh"
+
+    def test_carbon_lowest_policy_uses_low_tier(self):
+        from src.converter.gemini_fix import map_antigravity_gemini_model
+        from src.thinking_policy import apply_policy
+
+        level, budget = apply_policy("gemini-4-carbon-high", None, None, "off")
+        assert (level, budget) == ("MINIMAL", None)
+        assert map_antigravity_gemini_model("gemini-4-carbon-high", level, budget, "off") == "gemini-4-carbon-low"
