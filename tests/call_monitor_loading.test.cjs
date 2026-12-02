@@ -13,7 +13,7 @@ test('retry status triggers masked details while the account column shows the fi
         _cmWarmupBadge: () => 'settled-account-badge',
     });
     vm.runInContext(source.slice(source.indexOf('const CM_ACCOUNT_TIER_TITLE'), source.indexOf('function _cmKeyModelHtml(')), context);
-    for (const name of ['_cmEscape', '_cmMask', '_cmRateLimitText', '_cmStatusCodeChip', '_cmTooltipTrigger', '_cmCompactTexts', '_cmResultCell', '_cmDetailCell', '_cmTextRetryCells', '_cmRequestFeatureCell', '_cmRenderRealtime']) {
+    for (const name of ['_cmEscape', '_cmMask', '_cmRateLimitText', '_cmRetryReasonText', '_cmStatusCodeChip', '_cmTooltipTrigger', '_cmCompactTexts', '_cmResultCell', '_cmDetailCell', '_cmTextRetryCells', '_cmRequestFeatureCell', '_cmRenderRealtime']) {
         const start = source.indexOf(`function ${name}(`);
         vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), context);
     }
@@ -156,7 +156,7 @@ function resultCell(row) {
         CM_ACCOUNT_TIER_LABELS: new Map(),
         _cmRateLimitText: () => ({label: '限流', detail: '限流'}),
     });
-    for (const name of ['_cmCompactTexts', '_cmStatusCodeChip', '_cmTooltipTrigger', '_cmTextRetryCells', '_cmResultCell']) {
+    for (const name of ['_cmCompactTexts', '_cmRetryReasonText', '_cmStatusCodeChip', '_cmTooltipTrigger', '_cmTextRetryCells', '_cmResultCell']) {
         const start = source.indexOf(`function ${name}(`);
         vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), context);
     }
