@@ -55,7 +55,8 @@ async def test_only_slow_request_switches_and_bills_once(
         assert streaming and ":streamGenerateContent" in kwargs["url"]
         tag = headers["X-Test"]
         model = body["model"]
-        assert sent[tag] == closed[tag]
+        if tag == "fast":
+            assert sent[tag] == closed[tag]
         sent[tag].append(model)
         try:
             await asyncio.sleep(0.05)
@@ -83,7 +84,8 @@ async def test_only_slow_request_switches_and_bills_once(
         assert url.endswith(":generateContent") and not streaming
 
         tag, model = headers["X-Test"], kwargs["json"]["model"]
-        assert sent[tag] == closed[tag]
+        if tag == "fast":
+            assert sent[tag] == closed[tag]
         sent[tag].append(model)
         try:
             if first_output_deadline:
@@ -123,7 +125,15 @@ async def test_only_slow_request_switches_and_bills_once(
             assert candidate["content"]["parts"] == [{"text": tag + "!"}]
 
     await asyncio.wait_for(asyncio.gather(request("fast"), request("slow")), 5)
-    assert sent == closed == {"fast": CHAIN[:1], "slow": CHAIN}
+    assert sent == {"fast": CHAIN[:1], "slow": CHAIN}
+    assert closed == {"fast": CHAIN[:1], "slow": CHAIN[-1:]}
+    # Cancel the two deliberately silent observations as shutdown would.
+    from src.late_response import _pending
+    pending = list(_pending)
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+    assert sorted(closed["slow"]) == sorted(CHAIN)
     bills = [call.kwargs for call in attempts.record.await_args_list]
     assert sorted(row["model"] for row in bills) == sorted([CHAIN[0], CHAIN[-1]])
     assert all(row["request_model"] == CHAIN[0] and row["success"] for row in bills)

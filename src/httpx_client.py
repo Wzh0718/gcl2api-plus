@@ -188,6 +188,7 @@ async def stream_post_async(
         )
         return
 
+    idle_timeout_override = kwargs.pop("idle_timeout", None)
     deadline = kwargs.pop("first_output_deadline", None)
     transport = kwargs.pop("transport", None)
     proxy_url = kwargs.pop("proxy_url", ...)
@@ -209,14 +210,14 @@ async def stream_post_async(
             response = await stack.enter_async_context(context)
             observe_stream_headers(response)
             if response.status_code != 200:
-                if deadline:
+                if deadline and not deadline.wait_for_error_body:
                     deadline.stop()
                 from fastapi import Response
                 yield Response(await response.aread(), response.status_code,
                                get_decoded_response_headers(response.headers))
                 return
             chunks = response.aiter_bytes() if native else response.aiter_lines()
-            idle_timeout = await get_stream_idle_timeout()
+            idle_timeout = idle_timeout_override if idle_timeout_override is not None else await get_stream_idle_timeout()
             if idle_timeout > 0:
                 chunks = _idle_watch(chunks, idle_timeout, url)
             async for chunk in chunks:

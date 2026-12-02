@@ -113,3 +113,16 @@ def _reset_warmup_budget():
     _reset_memory_for_tests()
     yield
     _reset_memory_for_tests()
+
+
+@pytest.fixture(autouse=True)
+async def _finish_late_observers(_reset_global_storage_adapter):
+    """Production shutdown owns these tasks; tests must close them before DB teardown."""
+    yield
+    import asyncio
+    from src.late_response import _pending
+    tasks = list(_pending)
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)

@@ -4490,6 +4490,9 @@ function _cmModelServiceCell(row, nameHtml, nameTip, { protocol = false } = {}) 
 // 悬停给网关每跳的原因（容量窗口/无可用账号/首字超时/容量 503）。
 const CM_MODEL_HOP_LABELS = new Map([
     ['capacity_503', '容量 503'],
+    ['transport_error', '上游连接失败'],
+    ['local_admission', '账号准入失败'],
+    ['retry_exhausted', '换号重试耗尽'],
     ['capacity_window', '容量窗口'],
     ['ttft_timeout', '首字超时'],
     ['no_credential', '无可用账号'],
