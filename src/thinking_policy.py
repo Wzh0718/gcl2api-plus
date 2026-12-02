@@ -64,6 +64,8 @@ _CAPS: Tuple[Tuple[str, ThinkingCaps], ...] = (
     # 4 系：目录只下发档位化 ID，最低档 -low；-sonar 是独立变体，不参与档位归一
     ("gemini-4-hydrogen-sonar", ThinkingCaps("gemini-4-hydrogen-sonar", "none", False, None, None)),
     ("gemini-4-hydrogen", ThinkingCaps("gemini-4-hydrogen", "tier", False, 32, "MINIMAL")),
+    ("gemini-4-carbon", ThinkingCaps("gemini-4-carbon", "tier", False, 32, "MINIMAL")),
+    ("gemini-4-neon", ThinkingCaps("gemini-4-neon", "tier", False, 32, "MINIMAL")),
 )
 
 
