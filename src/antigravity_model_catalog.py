@@ -38,6 +38,20 @@ _BASELINE: Dict[str, Dict[str, Any]] = {
     "gemini-3.8-flash-medium": {"enum": "MODEL_PLACEHOLDER_M319", "supports_thinking": True, "thinking_budget": 4000, "max_output_tokens": 65536},
     "gemini-3.8-flash-tiered": {"enum": "MODEL_PLACEHOLDER_M322", "supports_thinking": True, "thinking_budget": -1, "max_output_tokens": 65536},
     "gemini-4-argon-disabled": {"enum": "MODEL_PLACEHOLDER_M421", "supports_thinking": True, "thinking_budget": -1, "max_output_tokens": 65536},
+    # 4 系（2026-12-02 生产账号 fetchAvailableModels 实抓，两个可用账号视图一致）：
+    # 目录只下发档位化 ID，没有裸名 gemini-4-hydrogen；
+    # groupedModels 声明的档位为 low/medium/high/xhigh，defaultAgentModelId = -high。
+    "gemini-4-hydrogen-low": {"enum": "MODEL_PLACEHOLDER_M527", "supports_thinking": True, "thinking_budget": None, "max_output_tokens": 262144},
+    "gemini-4-hydrogen-medium": {"enum": "MODEL_PLACEHOLDER_M526", "supports_thinking": True, "thinking_budget": None, "max_output_tokens": 262144},
+    "gemini-4-hydrogen-high": {"enum": "MODEL_PLACEHOLDER_M525", "supports_thinking": True, "thinking_budget": None, "max_output_tokens": 262144},
+    "gemini-4-hydrogen-xhigh": {"enum": "MODEL_PLACEHOLDER_M528", "supports_thinking": True, "thinking_budget": None, "max_output_tokens": 262144},
+    "gemini-4-hydrogen-tiered-high": {"enum": "MODEL_PLACEHOLDER_M530", "supports_thinking": True, "thinking_budget": None, "max_output_tokens": 262144},
+    "gemini-4-hydrogen-tiered-xhigh": {"enum": "MODEL_PLACEHOLDER_M531", "supports_thinking": True, "thinking_budget": None, "max_output_tokens": 262144},
+    "gemini-4-hydrogen-sonar": {"enum": "MODEL_PLACEHOLDER_M578", "supports_thinking": True, "thinking_budget": None, "max_output_tokens": 65536},
+    "gemini-4-carbon-disabled": {"enum": "MODEL_PLACEHOLDER_M670", "supports_thinking": True, "thinking_budget": None, "max_output_tokens": 262144},
+    "gemini-4-neon-disabled": {"enum": "MODEL_PLACEHOLDER_M536", "supports_thinking": True, "thinking_budget": None, "max_output_tokens": 262144},
+    "claude-opus-5-5-disabled": {"enum": "MODEL_PLACEHOLDER_M538", "supports_thinking": True, "thinking_budget": None, "max_output_tokens": 128000},
+    "claude-sonnet-5-5-disabled": {"enum": "MODEL_PLACEHOLDER_M539", "supports_thinking": True, "thinking_budget": None, "max_output_tokens": 128000},
     "gpt-oss-120b-medium": {"enum": "MODEL_OPENAI_GPT_OSS_120B_MEDIUM", "supports_thinking": True, "thinking_budget": 8192, "max_output_tokens": 32768},
     "tab_flash_lite_preview": {"enum": "MODEL_PLACEHOLDER_M19", "supports_thinking": False, "thinking_budget": None, "max_output_tokens": 4096},
     "tab_jump_flash_lite_preview": {"enum": "MODEL_PLACEHOLDER_M28", "supports_thinking": False, "thinking_budget": None, "max_output_tokens": 4096},

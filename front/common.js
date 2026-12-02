@@ -2670,6 +2670,11 @@ function apiKeyFusionOptions(selected = 'inherit') {
         `<option value="${value}"${selected === value ? ' selected' : ''}>${label}</option>`).join('');
 }
 
+function apiKeyThinkingOptions(selected = 'inherit') {
+    return [['inherit', '跟随全局策略'], ['auto', '允许思考（按请求）'], ['lowest', '不允许提档 · 最低档'], ['off', '优先不思考']]
+        .map(([value, label]) => `<option value="${value}"${selected === value ? ' selected' : ''}>${label}</option>`).join('');
+}
+
 function apiKeyPolicyModelOptions(selected = '') {
     const models = [...(AppState.apiKeyPolicyModels || [])];
     if (selected && !models.includes(selected)) models.unshift(selected);
@@ -2936,6 +2941,7 @@ function renderApiKeys(items) {
                 <label>到期时间<input data-field="expires_at" type="datetime-local" value="${escapeHtml(apiKeyDateInputValue(item.expires_at))}"></label>
                 <label>绑定账号<select data-field="claude_credential_name"${AppState.apiKeyAccounts === null ? ' disabled' : ''}>${apiKeyAccountOptions(item.claude_credential_name || '')}</select><small>Gemini / Claude 共用此账号；不可用时不自动换号。</small></label>
                 <label>提示词融合<select data-field="prompt_fusion_mode">${apiKeyFusionOptions(item.prompt_fusion_mode || 'inherit')}</select></label>
+                <label>思考策略<select data-field="thinking_policy">${apiKeyThinkingOptions(item.thinking_policy || 'inherit')}</select><small>控制该密钥是否允许提高模型思考等级；不跟随全局时可单独压到最低档或关闭。</small></label>
                 <label>仅允许模型<select data-field="allowed_model"${AppState.apiKeyPolicyModels === null ? ' disabled' : ''}>${apiKeyPolicyModelOptions(item.allowed_model || '')}</select><small>按执行模型限制，不自动降级到其他模型。</small></label>
             </div>
             ${apiKeyLimitEditor(item, '密钥级限流')}
@@ -2992,6 +2998,7 @@ async function createApiKey(event) {
         expires_at: apiKeyExpiryPayload(expiresValue),
         claude_credential_name: document.getElementById('apiKeyCreateClaudeCredential')?.value.trim() || '',
         prompt_fusion_mode: document.getElementById('apiKeyCreateFusionMode')?.value || 'inherit',
+        thinking_policy: document.getElementById('apiKeyCreateThinkingPolicy')?.value || 'inherit',
         allowed_model: document.getElementById('apiKeyCreateAllowedModel')?.value || ''
     };
     const submit = document.querySelector('#apiKeyCreateForm button[type=submit]');
@@ -3166,6 +3173,7 @@ async function saveApiKey(apiKeyId) {
             expires_at: apiKeyExpiryPayload(card.querySelector('[data-field="expires_at"]')?.value || ''),
             claude_credential_name: card.querySelector('[data-field="claude_credential_name"]')?.value.trim() || '',
             prompt_fusion_mode: card.querySelector('[data-field="prompt_fusion_mode"]')?.value || 'inherit',
+            thinking_policy: card.querySelector('[data-field="thinking_policy"]')?.value || 'inherit',
             allowed_model: card.querySelector('[data-field="allowed_model"]')?.value || ''
         }, '密钥设置已保存');
     } catch (error) {
@@ -7447,6 +7455,12 @@ function populateConfigForm() {
 
     document.getElementById('compatibilityModeEnabled').checked = Boolean(c.compatibility_mode_enabled);
     document.getElementById('returnThoughtsToFrontend').checked = Boolean(c.return_thoughts_to_frontend !== false);
+    const thinkingPolicyField = document.getElementById('modelThinkingPolicy');
+    if (thinkingPolicyField) {
+        thinkingPolicyField.value = c.model_thinking_policy || 'auto';
+        thinkingPolicyField.disabled = AppState.envLockedFields.has('model_thinking_policy');
+        thinkingPolicyField.classList.toggle('env-locked', thinkingPolicyField.disabled);
+    }
     document.getElementById('antigravitySwitchCredentialEnabled').checked = Boolean(c.antigravity_switch_credential_enabled);
     document.getElementById('antigravity403RecheckEnabled').checked = Boolean(c.antigravity_403_recheck_enabled !== false);
     document.getElementById('sensitiveWordReplaceEnabled').checked = Boolean(c.sensitive_word_replace_enabled);
@@ -7793,6 +7807,7 @@ async function saveConfig() {
             antigravity_relay_hold_seconds: getInt('antigravityRelayHoldSeconds', 60),
             compatibility_mode_enabled: getChecked('compatibilityModeEnabled'),
             return_thoughts_to_frontend: getChecked('returnThoughtsToFrontend'),
+            model_thinking_policy: getValue('modelThinkingPolicy') || 'auto',
             antigravity_switch_credential_enabled: getChecked('antigravitySwitchCredentialEnabled'),
             antigravity_403_recheck_enabled: getChecked('antigravity403RecheckEnabled'),
             antigravity_403_recheck_interval: getInt('antigravity403RecheckInterval', 3600),

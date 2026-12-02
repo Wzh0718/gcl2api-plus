@@ -21,6 +21,7 @@ router = APIRouter(prefix="/api-keys", tags=["api-keys"])
 class ApiKeyCreateRequest(BaseModel):
     prompt_fusion_mode: Literal["inherit", "on", "off"] = "inherit"
     allowed_model: str = Field(default="", max_length=200)
+    thinking_policy: Literal["inherit", "auto", "lowest", "off"] = "inherit"
     claude_credential_name: str | None = Field(default=None, max_length=255)
     name: str = Field(min_length=1, max_length=100)
     quota_amount: Decimal | None = Field(default=None, ge=0, max_digits=20, decimal_places=8)
@@ -42,6 +43,7 @@ class ApiKeyBatchLimitsRequest(BaseModel):
 
 class ApiKeyUpdateRequest(BaseModel):
     limit_enabled: bool = Field(default=False, strict=True)
+    thinking_policy: Literal["inherit", "auto", "lowest", "off"] = "inherit"
     day_rpm: RequestLimit | None = None
     day_total: RequestLimit | None = None
     night_rpm: RequestLimit | None = None
@@ -171,6 +173,7 @@ async def create_api_key(
             claude_credential_name=payload.claude_credential_name,
             prompt_fusion_mode=payload.prompt_fusion_mode,
             allowed_model=payload.allowed_model,
+            thinking_policy=payload.thinking_policy,
             quota_amount=payload.quota_amount,
             reset_mode=payload.reset_mode,
             expires_at=payload.expires_at,

@@ -123,6 +123,9 @@ async def get_config(token: str = Depends(verify_panel_token)):
         # 思维链返回配置
         current_config["return_thoughts_to_frontend"] = await config.get_return_thoughts_to_frontend()
 
+        # 模型思考策略（全局；密钥级 thinking_policy 可覆盖）
+        current_config["model_thinking_policy"] = await config.get_model_thinking_policy()
+
         # Antigravity流式转非流式配置
         current_config["antigravity_stream2nostream"] = await config.get_antigravity_stream2nostream()
         current_config["antigravity_switch_credential_enabled"] = await config.get_antigravity_switch_credential_enabled()
@@ -370,6 +373,14 @@ async def save_config(request: ConfigSaveRequest, token: str = Depends(verify_pa
         if "return_thoughts_to_frontend" in new_config:
             if not isinstance(new_config["return_thoughts_to_frontend"], bool):
                 raise HTTPException(status_code=400, detail="思维链返回开关必须是布尔值")
+
+        if "model_thinking_policy" in new_config:
+            from src.thinking_policy import THINKING_POLICIES
+            if new_config["model_thinking_policy"] not in THINKING_POLICIES:
+                raise HTTPException(
+                    status_code=400,
+                    detail="模型思考策略必须是 auto、lowest 或 off",
+                )
 
         new_config.pop("antigravity_stream2nostream", None)
 

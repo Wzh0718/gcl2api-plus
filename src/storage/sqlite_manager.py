@@ -944,6 +944,14 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
             await db.execute("ALTER TABLE api_keys ADD COLUMN prompt_fusion_mode TEXT NOT NULL DEFAULT 'inherit'")
         if "allowed_model" not in columns:
             await db.execute("ALTER TABLE api_keys ADD COLUMN allowed_model TEXT NOT NULL DEFAULT ''")
+        if "thinking_policy" not in columns:
+            # 并发初始化时两个连接可能同时通过上面的列检查，后到的 ALTER
+            # 会报 duplicate column；这种竞争不算失败。
+            try:
+                await db.execute("ALTER TABLE api_keys ADD COLUMN thinking_policy TEXT NOT NULL DEFAULT 'inherit'")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column name" not in str(exc).lower():
+                    raise
 
     async def _migrate_api_key_limits(self, db: aiosqlite.Connection) -> None:
         async with db.execute("PRAGMA table_info(api_keys)") as cursor:
@@ -3837,7 +3845,7 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
         "quota_amount", "quota_used", "quota_tokens_used", "currency", "reset_mode",
         "quota_period_start", "expires_at", "last_used_at", "last_reset_at",
         "revoked_at", "created_at", "updated_at", "claude_credential_name",
-        "prompt_fusion_mode", "allowed_model", "limit_enabled", *LIMIT_FIELDS,
+        "prompt_fusion_mode", "allowed_model", "thinking_policy", "limit_enabled", *LIMIT_FIELDS,
     )
 
     @classmethod
@@ -3851,8 +3859,8 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                 """INSERT INTO api_keys(
                     id, name, key_prefix, secret_hash, secret_ciphertext, kind, status,
                     quota_amount, quota_used, quota_tokens_used, currency, reset_mode,
-                    quota_period_start, expires_at, created_at, updated_at, claude_credential_name, prompt_fusion_mode, allowed_model
-                ) VALUES (?, ?, ?, ?, ?, 'managed', 'active', ?, '0.00000000', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    quota_period_start, expires_at, created_at, updated_at, claude_credential_name, prompt_fusion_mode, allowed_model, thinking_policy
+                ) VALUES (?, ?, ?, ?, ?, 'managed', 'active', ?, '0.00000000', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     values["id"], values["name"], values["key_prefix"],
                     values["secret_hash"], values["secret_ciphertext"],
@@ -3861,6 +3869,7 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
                     values["quota_period_start"], values.get("expires_at"),
                     values["now"], values["now"], values.get("claude_credential_name", ""),
                     values.get("prompt_fusion_mode", "inherit"), values.get("allowed_model", ""),
+                    values.get("thinking_policy", "inherit"),
                 ),
             )
             await db.commit()
@@ -3952,7 +3961,7 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
         self._ensure_initialized()
         allowed = {
             "name", "status", "quota_amount", "currency", "reset_mode",
-            "quota_period_start", "expires_at", "claude_credential_name", "prompt_fusion_mode", "allowed_model", "limit_enabled", *LIMIT_FIELDS,
+            "quota_period_start", "expires_at", "claude_credential_name", "prompt_fusion_mode", "allowed_model", "thinking_policy", "limit_enabled", *LIMIT_FIELDS,
         }
         unknown = set(updates) - allowed
         if unknown:

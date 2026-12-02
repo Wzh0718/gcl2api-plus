@@ -1793,6 +1793,7 @@
                         <label>到期时间<input id="apiKeyCreateExpires" type="datetime-local"></label>
                         <label>绑定账号<select id="apiKeyCreateClaudeCredential" disabled><option value="">正在加载账号…</option></select></label>
                         <label>提示词融合<select id="apiKeyCreateFusionMode"><option value="inherit">跟随账号 / 全局</option><option value="on">单独开启</option><option value="off">单独关闭</option></select></label>
+                        <label>思考策略<select id="apiKeyCreateThinkingPolicy"><option value="inherit">跟随全局策略</option><option value="auto">允许思考（按请求）</option><option value="lowest">不允许提档 · 最低档</option><option value="off">优先不思考</option></select></label>
                         <label>仅允许模型<select id="apiKeyCreateAllowedModel" disabled><option value="">不限模型</option></select></label>
                         <button type="submit" class="api-key-primary">创建密钥</button>
                     </form>
@@ -2975,6 +2976,26 @@
                                     style="background-color: #e3f2fd; border: 1px solid #2196f3; color: #0d47a1;">
                                     <strong>💭 说明：</strong>某些模型（如Gemini 2.0
                                     Pro）支持thinking模式，会在生成回答前先输出思考过程。启用后可以看到模型的思考过程；禁用后只显示最终回答，让输出更简洁。
+                                </div>
+                            </div>
+
+                            <div class="form-group">
+                                <label for="modelThinkingPolicy">
+                                    模型思考策略
+                                </label>
+                                <select id="modelThinkingPolicy" class="config-input">
+                                    <option value="auto">auto · 允许按请求开思考（默认）</option>
+                                    <option value="lowest">lowest · 不允许提档，强制最低档</option>
+                                    <option value="off">off · 优先不思考（2.5 关闭，3.x 最低档）</option>
+                                </select>
+                                <small class="config-note">全局默认，密钥可单独覆盖；决定是否允许客户端把模型的思考等级往上开 <span
+                                        style="color: #28a745;">✓ 支持热更新</span></small>
+                                <div class="config-info"
+                                    style="background-color: #e8f5e9; border: 1px solid #66bb6a; color: #1b5e20;">
+                                    <strong>✅ 说明：</strong>2.5 系（如 2.5 Flash-Lite）可用
+                                    <code>thinkingBudget=0</code> 真正关闭；3.x 系思考深度由模型档位
+                                    （<code>-low</code>/<code>-medium</code>/<code>-high</code>）表达，无法关闭，
+                                    <code>off</code>/<code>lowest</code> 会退到该模型最低可用档。
                                 </div>
                             </div>
 

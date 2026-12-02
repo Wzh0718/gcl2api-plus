@@ -238,6 +238,14 @@ class ApiKeyService:
             raise ValueError('请使用有效的网关执行模型 ID')
         return value
 
+    @staticmethod
+    def _thinking_policy(value):
+        from src.thinking_policy import KEY_THINKING_POLICIES
+
+        if value not in KEY_THINKING_POLICIES:
+            raise ValueError('思考策略必须为 inherit / auto / lowest / off')
+        return value
+
     async def create_key(
         self,
         *,
@@ -245,6 +253,7 @@ class ApiKeyService:
         claude_credential_name: Any = "",
         prompt_fusion_mode: str = "inherit",
         allowed_model: str = "",
+        thinking_policy: str = "inherit",
         quota_amount: Any = None,
         reset_mode: str = "manual",
         expires_at: Any = None,
@@ -258,6 +267,7 @@ class ApiKeyService:
         claude_credential = await self._claude_credential(claude_credential_name)
         prompt_fusion_mode = self._prompt_fusion_mode(prompt_fusion_mode)
         allowed_model = self._allowed_model(allowed_model)
+        thinking_policy = self._thinking_policy(thinking_policy)
         current = _now(now)
         normalized_quota = _money(quota_amount, allow_none=True)
         normalized_expiry = _expires_at(expires_at)
@@ -271,6 +281,7 @@ class ApiKeyService:
                     claude_credential_name=claude_credential,
                     prompt_fusion_mode=prompt_fusion_mode,
                     allowed_model=allowed_model,
+                    thinking_policy=thinking_policy,
                     key_prefix=key_prefix,
                     secret_hash=hash_api_key(api_key),
                     secret_ciphertext=self.cipher.encrypt(api_key),
@@ -357,6 +368,8 @@ class ApiKeyService:
             normalized["prompt_fusion_mode"] = self._prompt_fusion_mode(updates["prompt_fusion_mode"])
         if "allowed_model" in updates:
             normalized["allowed_model"] = self._allowed_model(updates["allowed_model"])
+        if "thinking_policy" in updates:
+            normalized["thinking_policy"] = self._thinking_policy(updates["thinking_policy"])
         if "claude_credential_name" in updates:
             normalized["claude_credential_name"] = await self._claude_credential(updates["claude_credential_name"])
         if "name" in updates:
