@@ -10,12 +10,7 @@ TEST_CONFIG = {
     "account_target_concurrency": 2,
     "account_initial_interval_ms": 0,
     "account_target_interval_ms": 0,
-    "ip_initial_concurrency": 1,
-    "ip_target_concurrency": 1,
-    "ip_initial_interval_ms": 0,
-    "ip_target_interval_ms": 0,
-    "success_threshold": 2,
-    "window_seconds": 10,
+    "observation_days": 10,
     "max_level": 2,
 }
 
@@ -55,7 +50,7 @@ async def test_default_off_and_cancelled_warmup_allow_normal_requests(tmp_path, 
     assert initial["status"] == "warming"
     assert initial["level"] == 0
     assert initial["selectable"] is True
-    assert initial["limits"]["hourly_cap"] == 60
+    assert initial["config"]["observation_days"] == 3
     assert initial["created_at"] > 0
 
     started = await manager.set_antigravity_warmup(["a.json"], "start", TEST_CONFIG)
@@ -92,113 +87,7 @@ async def test_batch_start_is_atomic_when_account_is_missing(tmp_path, monkeypat
         state = await manager.get_antigravity_warmup(name)
         assert state["status"] == "warming"
         assert state["level"] == 0
-        assert state["config"]["success_threshold"] == 10
-
-
-@pytest.mark.asyncio
-async def test_same_ip_group_and_account_limits_are_atomic(tmp_path, monkeypatch):
-    manager = await make_manager(tmp_path, monkeypatch)
-    await manager.set_antigravity_warmup(["a.json", "b.json"], "start", TEST_CONFIG)
-
-    first = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=100.0)
-    assert first["acquired"] is True
-
-    group_blocked = await manager.acquire_antigravity_warmup_lease("b.json", "node:1", now=100.0)
-    assert group_blocked["acquired"] is False
-    assert group_blocked["reason"] == "ip_concurrency"
-
-    account_blocked = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=100.0)
-    assert account_blocked["acquired"] is False
-    assert account_blocked["reason"] == "account_concurrency"
-
-    await manager.release_antigravity_warmup_lease(first["lease_id"])
-    second = await manager.acquire_antigravity_warmup_lease("b.json", "node:1", now=100.0)
-    assert second["acquired"] is True
-    await manager.release_antigravity_warmup_lease(second["lease_id"])
-
-
-@pytest.mark.asyncio
-async def test_concurrent_workers_cannot_exceed_ip_budget(tmp_path, monkeypatch):
-    manager = await make_manager(tmp_path, monkeypatch)
-    await manager.set_antigravity_warmup(["a.json", "b.json"], "start", TEST_CONFIG)
-
-    attempts = await asyncio.gather(*(
-        manager.acquire_antigravity_warmup_lease(
-            "a.json" if index % 2 == 0 else "b.json", "node:shared", now=200.0
-        )
-        for index in range(12)
-    ))
-    acquired = [item for item in attempts if item["acquired"]]
-    assert len(acquired) == 1
-    await manager.release_antigravity_warmup_lease(acquired[0]["lease_id"])
-
-
-@pytest.mark.asyncio
-async def test_interval_is_shared_across_releases(tmp_path, monkeypatch):
-    manager = await make_manager(tmp_path, monkeypatch)
-    config = {**TEST_CONFIG, "account_initial_interval_ms": 1000, "account_target_interval_ms": 1000}
-    await manager.set_antigravity_warmup(["a.json"], "start", config)
-
-    first = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=100.0)
-    await manager.release_antigravity_warmup_lease(first["lease_id"])
-    blocked = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=100.5)
-    assert blocked["acquired"] is False
-    assert blocked["reason"] == "account_interval"
-    assert blocked["retry_after"] == pytest.approx(0.5)
-
-    allowed = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=101.0)
-    assert allowed["acquired"] is True
-
-
-@pytest.mark.asyncio
-async def test_success_requires_count_and_observation_window(tmp_path, monkeypatch):
-    patch_ladder(monkeypatch, dwell_seconds=10.0, need=2)
-    manager = await make_manager(tmp_path, monkeypatch)
-    await manager.set_antigravity_warmup(["a.json"], "start", TEST_CONFIG)
-
-    first = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=100.0)
-    await manager.record_antigravity_warmup_result(first["lease_id"], "success", now=100.0)
-    early = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=101.0)
-    await manager.record_antigravity_warmup_result(early["lease_id"], "success", now=109.0)
-    assert (await manager.get_antigravity_warmup("a.json"))["level"] == 0
-
-    final = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=110.0)
-    await manager.record_antigravity_warmup_result(final["lease_id"], "success", now=110.0)
-    state = await manager.get_antigravity_warmup("a.json")
-    assert state["level"] == 1
-    assert state["success_count"] == 0
-
-
-@pytest.mark.asyncio
-async def test_failures_demote_pause_and_permanently_exclude(tmp_path, monkeypatch):
-    patch_ladder(monkeypatch, dwell_seconds=10.0, need=2)
-    manager = await make_manager(tmp_path, monkeypatch)
-    await manager.set_antigravity_warmup(["a.json"], "start", TEST_CONFIG)
-    first = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=100.0)
-    await manager.record_antigravity_warmup_result(first["lease_id"], "success", now=100.0)
-    second = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=101.0)
-    await manager.record_antigravity_warmup_result(second["lease_id"], "success", now=111.0)
-    assert (await manager.get_antigravity_warmup("a.json"))["level"] == 1
-
-    limited = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=112.0)
-    await manager.record_antigravity_warmup_result(limited["lease_id"], "rate_limited", now=112.0)
-    state = await manager.get_antigravity_warmup("a.json")
-    assert state["level"] == 0
-    assert state["success_count"] == 0
-    blocked = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=113.0)
-    assert blocked["acquired"] is False
-
-    paused = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=173.0)
-    await manager.record_antigravity_warmup_result(paused["lease_id"], "paused", now=173.0)
-    assert (await manager.get_antigravity_warmup("a.json"))["status"] == "paused"
-    assert (await manager.get_antigravity_warmup("a.json"))["selectable"] is False
-
-    await manager.set_antigravity_warmup(["a.json"], "resume")
-    forbidden = await manager.acquire_antigravity_warmup_lease("a.json", "node:1", now=174.0)
-    await manager.record_antigravity_warmup_result(forbidden["lease_id"], "forbidden", now=174.0)
-    state = await manager.get_antigravity_warmup("a.json")
-    assert state["status"] == "account_forbidden"
-    assert state["selectable"] is False
+        assert state["config"]["observation_days"] == 3
 
 
 @pytest.mark.asyncio
@@ -421,73 +310,3 @@ async def test_tos_response_permanently_excludes_warmup_account(tmp_path, monkey
     blocked = await manager.acquire_antigravity_warmup_lease("a.json", "node:1")
     assert blocked["acquired"] is False
     pacing.reset_state()
-
-
-async def assert_automatic_completion(manager, name="a.json", ip_key="node:1"):
-    config = {**TEST_CONFIG, "account_initial_concurrency": 3,
-              "account_target_concurrency": 3, "ip_initial_concurrency": 3,
-              "ip_target_concurrency": 3}
-    await manager.set_antigravity_warmup([name], "start", config)
-    # Both success count and the observation window must pass on each step.
-    for started, finished, expected in [(100, 100, 0), (101, 110, 1),
-                                         (111, 119, 1)]:
-        lease = await manager.acquire_antigravity_warmup_lease(name, ip_key, now=started)
-        await manager.record_antigravity_warmup_result(lease["lease_id"], "success", now=finished)
-        state = await manager.get_antigravity_warmup(name)
-        assert state["status"] == "warming"
-        assert state["level"] == expected
-    final = await manager.acquire_antigravity_warmup_lease(name, ip_key, now=120)
-    late = await manager.acquire_antigravity_warmup_lease(name, ip_key, now=120)
-    assert final["acquired"] and late["acquired"]
-    await manager.record_antigravity_warmup_result(final["lease_id"], "success", now=120)
-    state = await manager.get_antigravity_warmup(name)
-    assert state["status"] == "active" and state["level"] == config["max_level"]
-    assert (await manager.list_antigravity_warmup())["accounts"][name]["status"] == "active"
-    ordinary = await manager.acquire_antigravity_warmup_lease(name, ip_key, now=120)
-    assert ordinary == {"enabled": False, "acquired": True, "lease_id": None}
-    # A request already in flight must not undo automatic completion.
-    await manager.record_antigravity_warmup_result(late["lease_id"], "rate_limited", now=121)
-    assert await manager.get_antigravity_warmup(name) == state
-    assert not await manager.record_antigravity_warmup_result(final["lease_id"], "success", now=122)
-
-
-@pytest.mark.asyncio
-async def test_final_level_automatically_completes_warmup(tmp_path, monkeypatch):
-    patch_ladder(monkeypatch, dwell_seconds=10.0, need=2)
-    manager = await make_manager(tmp_path, monkeypatch)
-    try:
-        await assert_automatic_completion(manager)
-    finally:
-        await manager.close()
-
-
-@pytest.mark.asyncio
-async def test_startup_completes_only_legacy_ready_accounts(tmp_path, monkeypatch):
-    from src.storage.sqlite_manager import sqlite_connect
-
-    manager = await make_manager(tmp_path, monkeypatch)
-    states = {"a.json": ("warming", 2, 0), "b.json": ("warming", 1, 0),
-              "paused.json": ("paused", 2, 0), "disabled.json": ("warming", 2, 1),
-              "cancelled.json": ("cancelled", 2, 0),
-              "forbidden.json": ("account_forbidden", 2, 0)}
-    for name, (status, level, disabled) in states.items():
-        await manager.store_credential(name, {"access_token": "test"}, mode="antigravity")
-        await manager.set_antigravity_warmup([name], "start", TEST_CONFIG)
-        async with sqlite_connect(manager._db_path) as db:
-            await db.execute("UPDATE antigravity_warmup_accounts SET status=?, level=? WHERE credential_name=?",
-                             (status, level, name))
-            await db.execute("UPDATE antigravity_credentials SET disabled=? WHERE filename=?", (disabled, name))
-            await db.commit()
-    await manager.close()
-    manager = SQLiteManager()
-    await manager.initialize()
-    try:
-        for name, (status, level, _) in states.items():
-            state = await manager.get_antigravity_warmup(name)
-            assert state["status"] == ("active" if name == "a.json" else status)
-            assert state["level"] == level
-        before = await manager.get_antigravity_warmup("a.json")
-        await manager._complete_ready_warmups()
-        assert await manager.get_antigravity_warmup("a.json") == before
-    finally:
-        await manager.close()

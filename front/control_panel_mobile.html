@@ -1978,7 +1978,7 @@
                         <p class="warmup-banage-note" id="antigravityWarmupBanAgeNote">口径：账号导入时间 → 首次 403 时刻。</p>
                     </div>
                     <div id="antigravityWarmupAccounts"></div>
-                    <p class="warmup-help">在下方勾选账号，点击「批量开启养号」。养号使用真实业务流量，逐步提高并发、缩短请求间隔。</p>
+                    <p class="warmup-help">在下方勾选账号，点击「批量开启养号」。养号按观察天数逐步提高并发、缩短请求间隔，到期保持目标限制；不受 IP 分组和成功次数影响。</p>
                     <details class="warmup-settings" id="antigravityWarmupSettings">
                         <summary>养号设置</summary>
                         <p class="warmup-help">默认参数用于首次开启养号；已有账号请在「管理」中调整。</p>
@@ -2428,7 +2428,7 @@
                             <div class="form-group">
                                 <label>新账号导入后强制进入养号</label>
                                 <small
-                                    style="display: block; color: #666; font-size: 12px; margin-top: 5px;">不可关闭：新凭证落库即进养号 L0，并按「账号管理 → 养号」里的「新号每小时请求上限」压住头一天的总量，到点自动放开。</small>
+                                    style="display: block; color: #666; font-size: 12px; margin-top: 5px;">不可关闭：新凭证落库即进入养号，按观察天数从初始并发和间隔逐步过渡，到期保持目标限制。</small>
                             </div>
                         </div>
                         <div class="card">

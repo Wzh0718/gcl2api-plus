@@ -16,12 +16,12 @@ window.onload = () => {};
     const config = {
         account_initial_concurrency: 1, account_target_concurrency: 0,
         account_initial_interval_ms: 1500, account_target_interval_ms: 80,
-        success_threshold: 10, window_seconds: 1800, max_level: 3,
+        observation_days: 10, max_level: 3,
     };
     const state = (filename, status, extra = {}) => ({
         credential_name: filename, user_email: filename.replace('.json', '@example.com'),
         status, config, level: 0, success_count: 4,
-        window_started_at: Date.now() / 1000 - 300,
+        schedule: {progress: .5, elapsed_seconds: 5 * 86400},
         limits: {account_concurrency: 1, account_interval: 1.5},
         target_limits: {account_concurrency: 15, account_interval: .08}, ...extra,
     });
@@ -99,10 +99,11 @@ window.onload = () => {};
 
     root.querySelector('[data-warmup-manage]').click();
     snapshot.dialog = document.querySelector('dialog[open]').textContent;
+    snapshot.fields = [...document.querySelectorAll('dialog[open] [data-warmup-key]')].map(input => input.dataset.warmupKey);
     document.querySelector('dialog[open]').close();
-    document.querySelector('[data-warmup-key="success_threshold"]').value = '42';
+    document.querySelector('[data-warmup-key="observation_days"]').value = '42';
     await loadAntigravityWarmupOverview();
-    snapshot.draftKept = document.querySelector('[data-warmup-key="success_threshold"]').value;
+    snapshot.draftKept = document.querySelector('[data-warmup-key="observation_days"]').value;
     window.fetch = async () => new Response('{}', {status: 503});
     await loadAntigravityWarmupOverview(false);
     snapshot.error = document.getElementById('antigravityWarmupError').textContent;
@@ -168,8 +169,9 @@ def test_warmup_dashboard(template, size, tmp_path):
     assert "并发 15" in data["rows"][0] and "间隔 0.08 秒" in data["rows"][0]
     # 养号已改为「驻留时长 × 本档成功」双门控：进度文案显示本档成功下限与驻留要求，
     # 不再是旧的「x / 10 次 + 观察 N / 30 分钟」窗口指标。
-    assert "本档成功 4 / 20" in data["rows"][0]
-    assert "第 1 / 4 档" in data["rows"][0]
+    assert "50.0%" in data["rows"][0]
+    assert "120 小时" in data["rows"][0]
+    assert "观察天数" in data["dialog"] and "IP 组" not in data["dialog"]
     assert all("target@example.com" not in row for row in data["rows"])
     # 暂停 / 已退出两类默认不在「养号中」视图里，通过筛选查看。
     assert all("养号已暂停" not in row for row in data["rows"])
@@ -210,6 +212,8 @@ def test_warmup_dashboard(template, size, tmp_path):
     assert "两组不是随机对照" in note
     assert data["settingsClosed"] and data["visibleWithoutExpanding"]
     assert "first.json" in data["dialog"] and "当前状态：养号中" in data["dialog"]
+    assert data["fields"] == ["account_initial_concurrency", "account_target_concurrency",
+                              "account_initial_interval_ms", "account_target_interval_ms", "observation_days"]
     assert data["draftKept"] == "42"
     assert "保留上次结果" in data["error"] and data["rowsAfterError"] == 1
     assert data["empty"] == "暂无正在养号的账号。" and "养号中 0 个" in data["emptySummary"]
