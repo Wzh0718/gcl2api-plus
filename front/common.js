@@ -1728,8 +1728,8 @@ async function openAccountUsageDialog(card, credInfo) {
 const ANTIGRAVITY_WARMUP_CONFIG_FIELDS = [
     ['account_initial_concurrency', '账号初始并发'],
     ['account_target_concurrency', '账号目标并发（0=跟随现有配置）'],
-    ['account_initial_interval_ms', '账号初始发起间隔（ms）'],
-    ['account_target_interval_ms', '账号目标发起间隔（ms）'],
+    ['account_initial_interval_ms', '账号初始发起间隔（秒）'],
+    ['account_target_interval_ms', '账号目标发起间隔（秒）'],
     ['observation_days', '观察天数（从初始值过渡到目标值）'],
 ];
 
@@ -1752,7 +1752,7 @@ function buildAntigravityWarmupConfigFields(config, prefix, fields = ANTIGRAVITY
         <div class="proxy-dialog-field">
             <label for="${prefix}${key}">${label}</label>
             <input type="number" id="${prefix}${key}" data-warmup-key="${key}"
-                value="${Number(config[key] ?? 0)}" min="${key === 'observation_days' ? '0.01' : key === 'account_initial_concurrency' ? '1' : '0'}" step="${key === 'observation_days' ? '0.01' : '1'}" required style="width: 100%;">
+                value="${Number(config[key] ?? 0) / (key.endsWith('_interval_ms') ? 1000 : 1)}" min="${key === 'observation_days' ? '0.01' : key === 'account_initial_concurrency' ? '1' : '0'}" step="${key.endsWith('_interval_ms') ? '0.001' : key === 'observation_days' ? '0.01' : '1'}" ${key.endsWith('_interval_ms') ? 'max="600"' : ''} required style="width: 100%;">
         </div>
     `).join('');
 }
@@ -1760,7 +1760,9 @@ function buildAntigravityWarmupConfigFields(config, prefix, fields = ANTIGRAVITY
 function readAntigravityWarmupConfigFields(container) {
     const config = {};
     container.querySelectorAll('[data-warmup-key]').forEach(input => {
-        config[input.dataset.warmupKey] = Number(input.value);
+        const key = input.dataset.warmupKey;
+        const value = Number(input.value);
+        config[key] = key.endsWith('_interval_ms') ? Math.round(value * 1000) : value;
     });
     return config;
 }

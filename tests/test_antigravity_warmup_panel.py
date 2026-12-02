@@ -100,6 +100,18 @@ window.onload = () => {};
     root.querySelector('[data-warmup-manage]').click();
     snapshot.dialog = document.querySelector('dialog[open]').textContent;
     snapshot.fields = [...document.querySelectorAll('dialog[open] [data-warmup-key]')].map(input => input.dataset.warmupKey);
+    const fields = document.querySelector('#warmupAccountFields');
+    const initialInterval = fields.querySelector('[data-warmup-key="account_initial_interval_ms"]');
+    const targetInterval = fields.querySelector('[data-warmup-key="account_target_interval_ms"]');
+    snapshot.intervalSeconds = [initialInterval.value, targetInterval.value];
+    snapshot.intervalRoundtrip = readAntigravityWarmupConfigFields(fields);
+    initialInterval.value = '30';
+    targetInterval.value = '2';
+    snapshot.secondsValid = initialInterval.checkValidity() && targetInterval.checkValidity();
+    snapshot.secondsPayload = readAntigravityWarmupConfigFields(fields);
+    targetInterval.value = '0.125';
+    snapshot.fractionPayload = readAntigravityWarmupConfigFields(fields);
+    snapshot.defaultsPayload = readAntigravityWarmupConfigFields(document.getElementById('antigravityWarmupDefaultsForm'));
     document.querySelector('dialog[open]').close();
     document.querySelector('[data-warmup-key="observation_days"]').value = '42';
     await loadAntigravityWarmupOverview();
@@ -214,6 +226,16 @@ def test_warmup_dashboard(template, size, tmp_path):
     assert "first.json" in data["dialog"] and "当前状态：养号中" in data["dialog"]
     assert data["fields"] == ["account_initial_concurrency", "account_target_concurrency",
                               "account_initial_interval_ms", "account_target_interval_ms", "observation_days"]
+    assert "账号初始发起间隔（秒）" in data["dialog"]
+    assert "账号目标发起间隔（秒）" in data["dialog"]
+    assert data["intervalSeconds"] == ["1.5", "0.08"]
+    for payload in (data["intervalRoundtrip"], data["defaultsPayload"]):
+        assert payload["account_initial_interval_ms"] == 1500
+        assert payload["account_target_interval_ms"] == 80
+    assert data["secondsValid"]
+    assert data["secondsPayload"]["account_initial_interval_ms"] == 30000
+    assert data["secondsPayload"]["account_target_interval_ms"] == 2000
+    assert data["fractionPayload"]["account_target_interval_ms"] == 125
     assert data["draftKept"] == "42"
     assert "保留上次结果" in data["error"] and data["rowsAfterError"] == 1
     assert data["empty"] == "暂无正在养号的账号。" and "养号中 0 个" in data["emptySummary"]
