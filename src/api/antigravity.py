@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Callable, Set, Tuple, Mapping
 from src.antigravity_400_classifier import upstream_error_log_detail
 from src.antigravity_ttft import FirstOutputBudget, FirstOutputTimeoutError, gate_first_output
 from src.request_capture import record_local_capture, bind_capture_credential
+from src.late_response import current_observation, is_detached, observed_request, observed_stream
 from src.antigravity_usage import AccountUsageLimitReached, begin_account_usage
 from src.rate_limits import (
     CREDITS_EXHAUSTED_MARKER,
@@ -1354,7 +1355,7 @@ class CapacityFallbackRequired(Exception):
 
 # Older Gemini text models share a short budget across account retries. Gemini 4
 # keeps a separate 60s allowance; it does not inherit the older models' deadline.
-FAST_GEMINI_FIRST_OUTPUT_SECONDS = 5.0
+FAST_GEMINI_FIRST_OUTPUT_SECONDS = 15.0
 GEMINI4_REQUEST_TIMEOUT_SECONDS = 60.0
 
 
@@ -1371,13 +1372,58 @@ def _text_first_output_budget(model, chain, seconds):
         return None
     if _fast_fallback_target(model, chain):
         seconds = min(seconds, FAST_GEMINI_FIRST_OUTPUT_SECONDS)
-    return FirstOutputBudget(seconds, wait_for_error_body=bool(_fast_fallback_target(model, chain)))
+    target = _fast_fallback_target(model, chain)
+    budget = FirstOutputBudget(seconds, wait_for_error_body=bool(target))
+    if target:
+        budget.observer = current_observation.get()
+        budget.model, budget.target = model, target
+    return budget
 
 
 def _fast_error_fallback(model, chain, response, reason):
     target = _fast_fallback_target(model, chain)
     if target:
         raise CapacityFallbackRequired(model, target, response, reason)
+
+
+async def _record_late_transport_failure(credential_name, model, error):
+    # A missing upstream response is not evidence of an account-level 5xx.
+    log.warning(f"[LATE RESPONSE] no response: account={credential_name}, model={model}, error={type(error).__name__}")
+
+
+async def _record_late_outcome(credential_name, model, response, elapsed):
+    """Persist a real late result without billing, replaying, or sending it."""
+    code = response.status_code
+    log.info(f"[LATE RESPONSE] result: account={credential_name}, model={model}, status={code}, seconds={elapsed:.3f}")
+    if code == 200:
+        # Do not let an old success erase newer bans, errors or active cooldowns.
+        await credential_manager.record_api_call_result(
+            credential_name, True, mode="antigravity", model_name=model,
+            upstream_seconds=elapsed, record_error_state=False,
+        )
+        note_dynamic_warmup_outcome(credential_name, "success")
+        return
+    body = getattr(response, "content", getattr(response, "body", b""))
+    error_text = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else str(body)
+    relay = is_relay_transport_failure(getattr(response, "headers", None), error_text)
+    disposition = await decide_failure(code, error_text, relay_failure=relay)
+    if code == 403:
+        classified = classify_antigravity_403(error_text)
+        disposition = decide(code, error_text, forbidden_category=classified.category)
+    await apply_action(credential_manager, credential_name, disposition)
+    if disposition.demote_round_robin:
+        await _demote_capacity_account(credential_name)
+        record_capacity_window(model, disposition.upstream_delay_seconds)
+        if disposition.upstream_model:
+            record_capacity_window(disposition.upstream_model, disposition.upstream_delay_seconds)
+    cooldown = None
+    if code == 429 or disposition.model_cooldown:
+        cooldown = await _resolve_error_cooldown(code, error_text, credential_name, headers=getattr(response, "headers", None))
+    await record_api_call_error(
+        credential_manager, credential_name, code, cooldown, mode="antigravity",
+        model_name=model, error_message=error_text, upstream_seconds=elapsed,
+        record_error_state=disposition.record_error_state,
+    )
 
 
 def _first_output_timeout_response():
@@ -1644,6 +1690,8 @@ async def _stream_request_inner(
         return done
 
     async def record_billing_once(success: bool, status_code: Optional[int] = None, *, response=None):
+        if is_detached():
+            return
         nonlocal billing_recorded
         if billing_recorded:
             return
@@ -1881,6 +1929,11 @@ async def _stream_request_inner(
             request_limit = first_output_budget.remaining() if not image_request and model_name.startswith("gemini-4-") else None
             async with asyncio.timeout(request_limit):
                 async for chunk in output:
+                    if is_detached():
+                        late_response = chunk if isinstance(chunk, Response) else Response(status_code=200)
+                        telemetry_status = late_response.status_code
+                        await _record_late_outcome(current_file, model_name, late_response, time.monotonic() - attempt_started)
+                        return
                     if telemetry_attempt is not None:
                         try:
                             telemetry_attempt.observe(chunk)
@@ -2255,6 +2308,11 @@ async def _stream_request_inner(
                             await record_billing_once(True, status_code=200)
                         yield chunk
 
+            if is_detached():
+                # An empty late stream must not start a new account attempt.
+                await _record_late_transport_failure(current_file, model_name, ValueError("empty upstream response"))
+                return
+
             if alternate_ready:
                 attempt += 1
                 continue
@@ -2424,6 +2482,10 @@ async def _stream_request_inner(
             # 模型级容量 503 且配置了降级链：交给外层换模型重投。
             raise
         except Exception as e:
+            if is_detached():
+                await _record_late_transport_failure(current_file, model_name, e)
+                return
+
             if not image_request and model_name.startswith("gemini-4-") and isinstance(e, (httpx.TimeoutException, TimeoutError)):
                 await record_billing_once(False, status_code=504)
                 yield _first_output_timeout_response()
@@ -2543,11 +2605,14 @@ async def _model_attempts(body, native, headers, api_key_id, lease_tracker, requ
     retired_models: Set[str] = set()
     fallback_trace = ModelFallbackTrace()
     while True:
-        inner = _stream_request_inner(
-            body=body, native=native, headers=headers, api_key_id=api_key_id,
-            lease_tracker=lease_tracker, request_model=original, fallback_settings=settings,
-            gateway_started=started, model_fallback_trace=fallback_trace,
-        )
+        def make_inner():
+            return _stream_request_inner(
+                body=body, native=native, headers=headers, api_key_id=api_key_id,
+                lease_tracker=lease_tracker, request_model=original, fallback_settings=settings,
+                gateway_started=started, model_fallback_trace=fallback_trace,
+            )
+        observe = settings[1] > 0 and _fast_fallback_target(body.get("model", ""), settings[0])
+        inner = observed_stream(make_inner) if observe else make_inner()
         try:
             async for item in inner:
                 yield item
@@ -3067,10 +3132,13 @@ async def non_stream_request(
     fallback_trace = ModelFallbackTrace()
     while True:
         try:
-            return await _non_stream_text_attempt(
+            make_attempt = lambda: _non_stream_text_attempt(
                 body, headers, api_key_id, original_model, settings, gateway_started,
                 fallback_trace,
             )
+            if settings[1] > 0 and _fast_fallback_target(body.get("model", ""), settings[0]):
+                return await observed_request(make_attempt)
+            return await make_attempt()
         except FirstOutputTimeoutError as exc:
             fallback_trace.record(REASON_TTFT_TIMEOUT, getattr(exc, "model", body.get("model", "")), exc.next_model)
             body = {**body, "model": exc.next_model}
@@ -3196,6 +3264,8 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
         status_code: Optional[int] = None,
         *, response=None,
     ):
+        if is_detached():
+            return
         nonlocal billing_recorded, usage_metadata, upstream_model, billing_gateway_seconds
         if billing_recorded:
             return
@@ -3409,6 +3479,11 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
                 response = await post
             mark_stage("post_exit")
             upstream_elapsed = time.monotonic() - attempt_started
+            if is_detached():
+                if usage_attempt and response.status_code not in (403, 429):
+                    await usage_attempt.confirm_response(response)
+                await _record_late_outcome(current_file, model_name, response, upstream_elapsed)
+                return Response(status_code=204)
             if track_retry:
                 retry_trace.respond(response.status_code, upstream_elapsed)
             if usage_attempt and response.status_code not in (403, 429):
@@ -3898,6 +3973,10 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
             # 这一跳不能落进下面的通用异常处理（会被当成传输异常重试同模型）。
             raise
         except Exception as e:
+            if is_detached():
+                await _record_late_transport_failure(current_file, model_name, e)
+                return
+
             if isinstance(e, (httpx.TransportError, ConnectionError, TimeoutError)):
                 response = Response('{"error":"上游连接失败"}', status_code=502, media_type="application/json")
                 _fast_error_fallback(model_name, settings[0], response, "transport_error")

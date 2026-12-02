@@ -6336,6 +6336,17 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
             log.error(f"Error clearing all model cooldowns for {filename}: {e}")
             return False
 
+    async def record_late_success(self, filename: str, mode: str = "antigravity") -> None:
+        """Observe late success without clearing newer errors, holds or bans."""
+        self._ensure_initialized()
+        table = self._get_table_name(mode)
+        async with sqlite_connect(self._db_path) as db:
+            await db.execute(
+                f"UPDATE {table} SET last_success = unixepoch() WHERE filename = ?",
+                (os.path.basename(filename),),
+            )
+            await db.commit()
+
     async def record_success(
         self,
         filename: str,

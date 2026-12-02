@@ -38,7 +38,8 @@ async def test_old_models_reach_gemini4_without_repeating(monkeypatch, setup, st
 
     async def execute(payload, deadline):
         model = payload['model']
-        assert seen == closed
+        if failure != "timeout":
+            assert seen == closed
         seen.append(model)
         deadlines.append(deadline.seconds)
         deadline.start()
@@ -80,7 +81,11 @@ async def test_old_models_reach_gemini4_without_repeating(monkeypatch, setup, st
         assert result == [FRAME, 'data: [DONE]']
     else:
         assert (await api.non_stream_request(body)).status_code == 200
-    assert seen == closed == CHAIN
+    assert seen == CHAIN
+    if failure == 'timeout':
+        assert closed == [CHAIN[-1]]
+    else:
+        assert closed == CHAIN
     assert deadlines == [.02, .02, 60]
     setup.record.assert_awaited_once()
     bill = setup.record.await_args.kwargs
@@ -226,7 +231,7 @@ async def test_gemini4_active_stream_still_disconnects_at_total_limit(monkeypatc
 
 @pytest.mark.parametrize('streaming', [False, True])
 async def test_does_not_wait_for_late_503(monkeypatch, setup, streaming):
-    """The upstream 503 never arrives: cancel its wait and use the next model."""
+    """Do not wait for 503 in the foreground; observe its real outcome later."""
     monkeypatch.setattr(api, 'FAST_GEMINI_FIRST_OUTPUT_SECONDS', .02)
     cancelled, returned_503 = [], []
     async def post(json=None, body=None, first_output_deadline=None, **kwargs):
@@ -257,6 +262,10 @@ async def test_does_not_wait_for_late_503(monkeypatch, setup, streaming):
             assert [x async for x in api.stream_request(body)] == [FRAME, 'data: [DONE]']
         else:
             assert (await api.non_stream_request(body)).status_code == 200
-    assert cancelled == CHAIN[:2]
+    assert cancelled == []
     assert returned_503 == []
+    from src.late_response import _pending
+    await asyncio.gather(*list(_pending))
+    assert returned_503 == CHAIN[:2]
+    assert cancelled == []
     setup.record.assert_awaited_once()
