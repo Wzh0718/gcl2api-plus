@@ -449,17 +449,28 @@ async def get_call_monitor(storage: Any = None) -> CallMonitor:
     return monitor
 
 
-async def record_gateway_rejection(rate_limit: RateLimit, *, api_key_id: str, model: str = "", storage=None) -> None:
+async def record_gateway_rejection(
+    rate_limit: RateLimit, *, api_key_id: str, model: str = "", storage=None,
+    request_model: str = "", model_fallback: Optional[dict] = None,
+    gateway_seconds: Optional[float] = None,
+) -> None:
     """Monitor a local 429 raised before billing has an upstream request ID."""
     from src.request_capture import capture_context
 
     capture = capture_context.get()
+    # Selection may return the model with the earliest cooldown recovery for
+    # Retry-After. The monitor must still show the last hop actually examined.
+    if model_fallback and model_fallback.get("events"):
+        model = model_fallback["events"][-1]["to"]
     try:
         monitor = await get_call_monitor(storage)
         await monitor.record(
             request_id=f"gateway-{capture.request_id if capture else uuid.uuid4().hex}",
             api_key_id=api_key_id,
             model_name=model or (capture.request_model if capture else ""),
+            request_model=request_model or (capture.request_model if capture else ""),
+            model_fallback=model_fallback,
+            gateway_seconds=gateway_seconds,
             success=False,
             status_code=429,
             rate_limit=rate_limit,

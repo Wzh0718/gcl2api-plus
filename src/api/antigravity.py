@@ -1455,7 +1455,7 @@ def _apply_upstream_retry_after(
     return response
 
 
-def _skip_capacity_window(model_name: str, chain: List[str]) -> str:
+def _skip_capacity_window(model_name: str, chain: List[str], trace=None) -> str:
     """入口熔断：模型还在容量窗口里且有降级目标时，直接改用链上下一个模型。
 
     没有降级链时保持原样：容量窗口只是「大概率被拒」，同一窗口里仍有成功请求，
@@ -1475,11 +1475,13 @@ def _skip_capacity_window(model_name: str, chain: List[str]) -> str:
                 f"[ANTIGRAVITY] {current} 处于模型级容量窗口（剩余 {remaining:.0f}s），"
                 f"直接改投 {next_model}"
             )
+        if trace is not None:
+            trace.record(REASON_CAPACITY_WINDOW, current, next_model)
         seen.add(next_model)
         current = next_model
 
 
-async def _select_text_credential(model_name, chain=None):
+async def _select_text_credential(model_name, chain=None, trace=None):
     """Try the configured suffix in order, retaining the earliest known recovery."""
     from src.rate_limits import selection_retry_at, selection_usage_resume_at
     from src.request_timing import database_timing_scope, measure_phase
@@ -1506,6 +1508,8 @@ async def _select_text_credential(model_name, chain=None):
         next_model = _next_fallback_model(chain, model_name)
         if next_model is None:
             break
+        if trace is not None:
+            trace.record(REASON_NO_CREDENTIAL, model_name, next_model)
         log.warning(f"[ANTIGRAVITY] 模型 {model_name} 无可用凭证，尝试 {next_model}")
         model_name = next_model
 
@@ -1557,15 +1561,8 @@ async def _stream_request_inner(
         )
     else:
         # 该模型还在容量窗口里就不要再去撞：有降级链就入口改投下一跳。
-        requested_by_gateway = model_name
-        model_name = _skip_capacity_window(model_name, chain)
-        if model_fallback_trace is not None:
-            model_fallback_trace.record(
-                REASON_CAPACITY_WINDOW, requested_by_gateway, model_name
-            )
-        selected_model, cred_result = await _select_text_credential(model_name, chain)
-        if model_fallback_trace is not None:
-            model_fallback_trace.record(REASON_NO_CREDENTIAL, model_name, selected_model)
+        model_name = _skip_capacity_window(model_name, chain, model_fallback_trace)
+        selected_model, cred_result = await _select_text_credential(model_name, chain, model_fallback_trace)
         model_name = selected_model
         next_model = _next_fallback_model(chain, model_name) if seconds else None
 
@@ -1579,7 +1576,12 @@ async def _stream_request_inner(
         else:
             from src.call_monitor import record_gateway_rejection
             response = _account_pool_429()
-            await record_gateway_rejection(response.rate_limit, api_key_id=api_key_id, model=model_name)
+            await record_gateway_rejection(
+                response.rate_limit, api_key_id=api_key_id, model=model_name,
+                request_model=request_model or body.get("model", ""),
+                model_fallback=model_fallback_trace.snapshot() if model_fallback_trace is not None else None,
+                gateway_seconds=time.monotonic() - gateway_started,
+            )
             yield response
         return
 
@@ -3167,15 +3169,8 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
     mark_stage("api_started")
     # 1. 获取有效凭证
     # 该模型还在容量窗口里就不要再去撞：有降级链就入口改投下一跳。
-    requested_by_gateway = model_name
-    model_name = _skip_capacity_window(model_name, settings[0])
-    if model_fallback_trace is not None:
-        model_fallback_trace.record(
-            REASON_CAPACITY_WINDOW, requested_by_gateway, model_name
-        )
-    selected_model, cred_result = await _select_text_credential(model_name, settings[0])
-    if model_fallback_trace is not None:
-        model_fallback_trace.record(REASON_NO_CREDENTIAL, model_name, selected_model)
+    model_name = _skip_capacity_window(model_name, settings[0], model_fallback_trace)
+    selected_model, cred_result = await _select_text_credential(model_name, settings[0], model_fallback_trace)
     model_name = selected_model
     next_model = _next_fallback_model(settings[0], model_name) if settings[1] else None
 
@@ -3185,7 +3180,12 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
         await _alert_all_accounts_unavailable_if_needed(model_name)
         from src.call_monitor import record_gateway_rejection
         response = _account_pool_429()
-        await record_gateway_rejection(response.rate_limit, api_key_id=api_key_id, model=model_name)
+        await record_gateway_rejection(
+            response.rate_limit, api_key_id=api_key_id, model=model_name,
+            request_model=original_model,
+            model_fallback=model_fallback_trace.snapshot() if model_fallback_trace is not None else None,
+            gateway_seconds=time.monotonic() - gateway_started,
+        )
         return response
 
     current_file, credential_data = cred_result
