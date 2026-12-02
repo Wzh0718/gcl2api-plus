@@ -1050,9 +1050,14 @@ class CredentialManager:
                 # 必须等待持久化完成。SQLite 后端会串行化这类轻量条件写入，
                 # 避免高并发成功请求创建无界后台任务和大量数据库文件句柄。
                 with database_timing_scope("credential_save"):
-                    await self._storage_adapter._backend.record_success(
-                        credential_name, model_name=model_name, mode=mode
-                    )
+                    if record_error_state:
+                        await self._storage_adapter._backend.record_success(
+                            credential_name, model_name=model_name, mode=mode
+                        )
+                    else:
+                        await self._storage_adapter._backend.record_late_success(
+                            credential_name, mode=mode
+                        )
 
             elif error_code:
                 # 记录错误码和错误信息

@@ -127,7 +127,7 @@ async def test_alternate_without_response(
     monkeypatch.setattr(
         antigravity, "get_retry_config", AsyncMock(return_value=settings)
     )
-    creds = [(name, {"access_token": name, "project_id": name}) for name in ("A", "B")]
+    creds = [(name, {"access_token": name, "project_id": name}) for name in (("A", "B", "C") if alternate == "ttft_timeout" else ("A", "B"))]
     monkeypatch.setattr(
         antigravity.credential_manager,
         "get_valid_credential",
@@ -194,6 +194,19 @@ async def test_alternate_without_response(
             await chunks.aclose()
     else:
         result = await antigravity.non_stream_request(body)
+    if alternate == "ttft_timeout":
+        assert result.status_code == first_status
+        assert [name for name, _ in sent] == ["A", "B", "C"]
+        recorder.record.assert_awaited_once()
+        billed = recorder.record.await_args.kwargs
+        assert billed["credential_name"] == "C"
+        assert billed["model"] == chain[-1]
+        assert billed["model_fallback"]["events"] == [
+            {"reason": "ttft_timeout", "from": model, "to": chain[-1]}
+        ]
+        (row,) = await storage.list_call_records()
+        assert row["status_code"] == first_status
+        return
     final_status = {"connect_error": 500, "ttft_timeout": 504}.get(alternate)
     can_send = final_status is not None
     assert result.status_code == (final_status if can_send else first_status)

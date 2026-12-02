@@ -65,7 +65,7 @@ const AppState = {
     envLockedFields: new Set(),
     proxyGroups: [],
     proxyGroupsLoaded: false,
-    antigravityWarmup: { accounts: {}, ip_groups: {}, defaults: {}, ban_age: null },
+    antigravityWarmup: { accounts: {}, defaults: {}, ban_age: null },
 
     // 日志管理
     logWebSocket: null,
@@ -1728,17 +1728,9 @@ async function openAccountUsageDialog(card, credInfo) {
 const ANTIGRAVITY_WARMUP_CONFIG_FIELDS = [
     ['account_initial_concurrency', '账号初始并发'],
     ['account_target_concurrency', '账号目标并发（0=跟随现有配置）'],
-    ['account_initial_interval_ms', '账号初始发起间隔（ms）'],
-    ['account_target_interval_ms', '账号目标发起间隔（ms）'],
-    ['ip_initial_concurrency', 'IP 组初始并发'],
-    ['ip_target_concurrency', 'IP 组目标并发'],
-    ['ip_initial_interval_ms', 'IP 组初始发起间隔（ms）'],
-    ['ip_target_interval_ms', 'IP 组目标发起间隔（ms）'],
-    ['success_threshold', '每档真实成功请求数'],
-    ['window_seconds', '每档最短观察时间（秒）'],
-    ['max_level', '最大渐进档位'],
-    ['hourly_cap', '新号每小时请求上限（0=不限）'],
-    ['ramp_hours', '新号限速持续小时数（到点自动解除）'],
+    ['account_initial_interval_ms', '账号初始发起间隔（秒）'],
+    ['account_target_interval_ms', '账号目标发起间隔（秒）'],
+    ['observation_days', '观察天数（从初始值过渡到目标值）'],
 ];
 
 function buildAntigravityWarmupBadge(state) {
@@ -1750,10 +1742,8 @@ function buildAntigravityWarmupBadge(state) {
         active: '养号完成',
         account_forbidden: 'TOS 永久退出',
     };
-    const level = Number(state.level || 0) + 1;
-    const maxLevel = Number(state.config?.max_level || 3) + 1;
     const label = labels[state.status] || state.status;
-    const progress = `档位 ${level}/${maxLevel}，本档成功 ${Number(state.success_count || 0)}`;
+    const progress = state.schedule ? `观察进度 ${Math.round(state.schedule.progress * 100)}%` : label;
     return `<span class="status-badge proxy-policy-badge" title="${progress}">${label}</span>`;
 }
 
@@ -1762,7 +1752,7 @@ function buildAntigravityWarmupConfigFields(config, prefix, fields = ANTIGRAVITY
         <div class="proxy-dialog-field">
             <label for="${prefix}${key}">${label}</label>
             <input type="number" id="${prefix}${key}" data-warmup-key="${key}"
-                value="${Number(config[key] ?? 0)}" min="0" step="1" style="width: 100%;">
+                value="${Number(config[key] ?? 0) / (key.endsWith('_interval_ms') ? 1000 : 1)}" min="${key === 'observation_days' ? '0.01' : key === 'account_initial_concurrency' ? '1' : '0'}" step="${key.endsWith('_interval_ms') ? '0.001' : key === 'observation_days' ? '0.01' : '1'}" ${key.endsWith('_interval_ms') ? 'max="600"' : ''} required style="width: 100%;">
         </div>
     `).join('');
 }
@@ -1770,7 +1760,9 @@ function buildAntigravityWarmupConfigFields(config, prefix, fields = ANTIGRAVITY
 function readAntigravityWarmupConfigFields(container) {
     const config = {};
     container.querySelectorAll('[data-warmup-key]').forEach(input => {
-        config[input.dataset.warmupKey] = Number.parseInt(input.value, 10);
+        const key = input.dataset.warmupKey;
+        const value = Number(input.value);
+        config[key] = key.endsWith('_interval_ms') ? Math.round(value * 1000) : value;
     });
     return config;
 }
@@ -1857,23 +1849,12 @@ function renderAntigravityWarmupAccounts() {
                 ?? (config.account_target_concurrency || '跟随全局');
             const targetInterval = state.target_limits?.account_interval
                 ?? Number(config.account_target_interval_ms || 0) / 1000;
-            const maxLevel = Number(config.max_level || 3);
-            const level = Number(state.level || 0);
-            const elapsed = state.window_started_at
-                ? Math.max(Math.floor(Date.now() / 1000 - Number(state.window_started_at)), 0) : 0;
-            const window = Number(config.window_seconds || 0);
-            // 养号已改为「驻留时长 × 本档成功」双门控，进度文案跟随后端返回的 stage。
-            const stage = state.stage || {};
-            const needSuccess = Number(stage.need_success || 20);
-            const needHours = Math.round(Number(stage.need_hours || 24));
-            const dwell = stage.dwell_seconds;
-            const progress = level >= maxLevel ? '已达养号目标'
-                : `本档成功 ${Number(state.success_count || 0)} / ${needSuccess}`;
-            let observation = level >= maxLevel ? '达标后自动恢复普通调度'
-                : dwell == null ? `需坐满 ${needHours} 小时`
-                : `已驻留 ${formatWarmupDwell(dwell)} / ${needHours} 小时`;
-            const eta = level >= maxLevel ? ''
-                : stage.eta_full_at ? `预计 ${formatWarmupEta(stage.eta_full_at)} 满档` : '';
+            const schedule = state.schedule || {};
+            const percent = Math.min(100, Math.max(0, Number(schedule.progress || 0) * 100));
+            const progress = percent >= 100 ? '已达目标，保持目标限制' : '按观察时间逐步过渡';
+            let observation = `已观察 ${formatWarmupDwell(schedule.elapsed_seconds)} / ${Number(config.observation_days || 3)} 天`;
+            const eta = percent >= 100 ? '' : schedule.eta_full_at
+                ? `预计 ${formatWarmupEta(schedule.eta_full_at)} 达到目标` : '';
             if (state.status === 'paused') observation = '养号已暂停';
             if (state.status === 'account_forbidden') observation = '已永久退出养号';
             return `<tr>
@@ -1882,7 +1863,7 @@ function renderAntigravityWarmupAccounts() {
                     <span class="warmup-state ${state.status === 'warming' ? 'is-warming' : 'is-stopped'}">${ANTIGRAVITY_WARMUP_STATUS_LABELS[state.status]}</span></td>
                 <td data-label="当前限制">并发 ${Number(limits.account_concurrency || 1)}<small>间隔 ${formatWarmupDuration(limits.account_interval)}</small></td>
                 <td data-label="养号目标">并发 ${escapeHtml(String(targetConcurrency))}<small>间隔 ${formatWarmupDuration(targetInterval)}</small></td>
-                <td class="warmup-progress" data-label="进度">第 ${level + 1} / ${maxLevel + 1} 档<small>${progress}</small><small>${observation}</small>${eta ? `<small>${eta}</small>` : ''}</td>
+                <td class="warmup-progress" data-label="进度">${percent.toFixed(1)}%<small>${progress}</small><small>${observation}</small>${eta ? `<small>${eta}</small>` : ''}</td>
                 <td class="warmup-row-actions">
                     <button type="button" class="warmup-button" data-warmup-manage="${encodeURIComponent(filename)}" aria-label="管理 ${escapeHtml(name)} 的养号">管理</button>
                 </td>
@@ -1997,9 +1978,7 @@ async function loadAntigravityWarmupOverview(showErrors = true) {
         if (!response.ok) throw new Error(data.detail || '加载养号状态失败');
         AppState.antigravityWarmup = {
             accounts: data.accounts || {},
-            ip_groups: data.ip_groups || {},
             defaults: data.defaults || {},
-            ladder: data.ladder || {},
             // 「养号后多久封号」分布随看板一起下发；缺字段时保留上一次结果。
             ban_age: data.ban_age || AppState.antigravityWarmup.ban_age || null,
             // 刷新时保留用户选中的筛选项，避免每次都回到「养号中」。
@@ -2035,26 +2014,12 @@ function renderAntigravityWarmupControls() {
             'warmup-default-'
         );
     }
-    const groupsContainer = document.getElementById('antigravityWarmupIpGroups');
-    if (!groupsContainer) return;
-    const groups = Object.values(AppState.antigravityWarmup.ip_groups || {});
-    groupsContainer.innerHTML = groups.length ? '<h5>同一出口的共享限制</h5>' + groups.map(group => `
-        <div class="proxy-dialog-field">
-            <code>${escapeHtml(group.ip_key)}</code>
-            <span>档位 ${Number(group.level || 0) + 1}，当前组并发 ${group.limits?.ip_concurrency || 1}</span>
-            <button type="button" class="batch-btn" data-warmup-ip="${encodeURIComponent(group.ip_key)}">配置</button>
-        </div>
-    `).join('') : '';
-    groupsContainer.querySelectorAll('[data-warmup-ip]').forEach(button => {
-        button.addEventListener('click', () => openAntigravityWarmupIpDialog(
-            decodeURIComponent(button.dataset.warmupIp)
-        ));
-    });
 }
 
 async function saveAntigravityWarmupDefaults() {
     const form = document.getElementById('antigravityWarmupDefaultsForm');
     if (!form) return;
+    if (![...form.querySelectorAll('input')].every(input => input.reportValidity())) return;
     try {
         const response = await fetch('./antigravity/warmup/defaults', {
             method: 'PUT',
@@ -2139,7 +2104,7 @@ function openAntigravityWarmupDialog(filename) {
                 <h3>配置养号</h3>
                 <button type="button" class="proxy-dialog-close" data-warmup-close aria-label="关闭">×</button>
             </div>
-            <p class="proxy-dialog-copy">${escapeHtml(filename)}；当前状态：${escapeHtml(ANTIGRAVITY_WARMUP_STATUS_LABELS[state?.status || 'off'] || state.status)}。只使用真实业务流量。</p>
+            <p class="proxy-dialog-copy">${escapeHtml(filename)}；当前状态：${escapeHtml(ANTIGRAVITY_WARMUP_STATUS_LABELS[state?.status || 'off'] || state.status)}。按观察天数线性过渡并发与间隔，到期保持目标限制；不按成功次数升档。</p>
             <div id="warmupAccountFields">${buildAntigravityWarmupConfigFields(config, 'warmup-account-')}</div>
             <div class="proxy-dialog-actions">
                 <button type="button" class="batch-btn batch-enable" data-warmup-action="start">开启养号</button>
@@ -2154,55 +2119,15 @@ function openAntigravityWarmupDialog(filename) {
     dialog.querySelector('[data-warmup-close]').addEventListener('click', () => dialog.close());
     dialog.querySelectorAll('[data-warmup-action]').forEach(button => {
         button.addEventListener('click', async () => {
-            button.disabled = true;
             const action = button.dataset.warmupAction;
+            if (['start', 'restart'].includes(action) && ![...fields.querySelectorAll('input')].every(input => input.reportValidity())) return;
+            button.disabled = true;
             const config = ['start', 'restart'].includes(action)
                 ? readAntigravityWarmupConfigFields(fields)
                 : null;
             if (await antigravityWarmupAction(filename, action, config)) dialog.close();
             button.disabled = false;
         });
-    });
-    dialog.showModal();
-}
-
-function openAntigravityWarmupIpDialog(ipKey) {
-    const state = AppState.antigravityWarmup.ip_groups[ipKey];
-    if (!state) return;
-    const fields = ANTIGRAVITY_WARMUP_CONFIG_FIELDS.filter(([key]) => key.startsWith('ip_') || ['success_threshold', 'window_seconds', 'max_level'].includes(key));
-    const dialog = createAntigravityWarmupDialog(`配置 IP 组：${ipKey}`);
-    dialog.innerHTML = `
-        <form class="proxy-policy-form" method="dialog">
-            <div class="proxy-dialog-head">
-                <h3>出口 IP 组渐进预算</h3>
-                <button type="button" class="proxy-dialog-close" data-warmup-close aria-label="关闭">×</button>
-            </div>
-            <p class="proxy-dialog-copy">${escapeHtml(ipKey)}；组内账号共享此预算。</p>
-            <div id="warmupIpFields">${buildAntigravityWarmupConfigFields(state.config, 'warmup-ip-', fields)}</div>
-            <div class="proxy-dialog-actions">
-                <button type="button" class="batch-btn batch-enable" data-warmup-save>保存组配置</button>
-            </div>
-        </form>
-    `;
-    const form = dialog.querySelector('#warmupIpFields');
-    dialog.querySelector('[data-warmup-close]').addEventListener('click', () => dialog.close());
-    dialog.querySelector('[data-warmup-save]').addEventListener('click', async event => {
-        event.currentTarget.disabled = true;
-        try {
-            const response = await fetch(`./antigravity/warmup/ip-groups/${encodeURIComponent(ipKey)}`, {
-                method: 'PUT',
-                headers: getAuthHeaders(),
-                body: JSON.stringify(readAntigravityWarmupConfigFields(form)),
-            });
-            const data = await response.json();
-            if (!response.ok) throw new Error(data.detail || '保存 IP 组配置失败');
-            showStatus('IP 组养号预算已保存', 'success');
-            await loadAntigravityWarmupOverview();
-            dialog.close();
-        } catch (error) {
-            showStatus(error.message, 'error');
-            event.currentTarget.disabled = false;
-        }
     });
     dialog.showModal();
 }
@@ -4490,6 +4415,9 @@ function _cmModelServiceCell(row, nameHtml, nameTip, { protocol = false } = {}) 
 // 悬停给网关每跳的原因（容量窗口/无可用账号/首字超时/容量 503）。
 const CM_MODEL_HOP_LABELS = new Map([
     ['capacity_503', '容量 503'],
+    ['transport_error', '上游连接失败'],
+    ['local_admission', '账号准入失败'],
+    ['retry_exhausted', '换号重试耗尽'],
     ['capacity_window', '容量窗口'],
     ['ttft_timeout', '首字超时'],
     ['no_credential', '无可用账号'],

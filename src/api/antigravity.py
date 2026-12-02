@@ -18,8 +18,9 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Optional, Callable, Set, Tuple, Mapping
 
 from src.antigravity_400_classifier import upstream_error_log_detail
-from src.antigravity_ttft import FirstOutputDeadline, FirstOutputTimeoutError, gate_first_output
+from src.antigravity_ttft import FirstOutputBudget, FirstOutputTimeoutError, gate_first_output
 from src.request_capture import record_local_capture, bind_capture_credential
+from src.late_response import current_observation, is_detached, observed_request, observed_stream
 from src.antigravity_usage import AccountUsageLimitReached, begin_account_usage
 from src.rate_limits import (
     CREDITS_EXHAUSTED_MARKER,
@@ -30,6 +31,7 @@ from src.rate_limits import (
 )
 from src.claude_routing import bind_claude_request, bind_claude_stream
 
+import httpx
 from fastapi import Response
 from config import (
     get_antigravity_api_url,
@@ -1343,11 +1345,92 @@ class CapacityFallbackRequired(Exception):
     错误原样交回客户端（含 Retry-After）。
     """
 
-    def __init__(self, model: str, next_model: str, response: Response):
-        super().__init__(f"{model} 容量耗尽，降级到 {next_model}")
+    def __init__(self, model: str, next_model: str, response: Response, reason: str = REASON_CAPACITY_503):
+        super().__init__(f"{model} {reason}，降级到 {next_model}")
         self.model = model
         self.next_model = next_model
         self.response = response
+        self.reason = reason
+
+
+# Older Gemini text models share a short budget across account retries. Gemini 4
+# keeps a separate 60s allowance; it does not inherit the older models' deadline.
+FAST_GEMINI_FIRST_OUTPUT_SECONDS = 15.0
+GEMINI4_REQUEST_TIMEOUT_SECONDS = 60.0
+
+
+def _fast_fallback_target(model, chain):
+    if model.startswith(("gemini-2.5-", "gemini-3.1-")):
+        return _next_fallback_model(chain, model)
+    return None
+
+
+def _text_first_output_budget(model, chain, seconds):
+    if model.startswith("gemini-4-"):
+        return FirstOutputBudget(GEMINI4_REQUEST_TIMEOUT_SECONDS)
+    if not seconds or not _next_fallback_model(chain, model):
+        return None
+    if _fast_fallback_target(model, chain):
+        seconds = min(seconds, FAST_GEMINI_FIRST_OUTPUT_SECONDS)
+    target = _fast_fallback_target(model, chain)
+    budget = FirstOutputBudget(seconds, wait_for_error_body=bool(target))
+    if target:
+        budget.observer = current_observation.get()
+        budget.model, budget.target = model, target
+    return budget
+
+
+def _fast_error_fallback(model, chain, response, reason):
+    target = _fast_fallback_target(model, chain)
+    if target:
+        raise CapacityFallbackRequired(model, target, response, reason)
+
+
+async def _record_late_transport_failure(credential_name, model, error):
+    # A missing upstream response is not evidence of an account-level 5xx.
+    log.warning(f"[LATE RESPONSE] no response: account={credential_name}, model={model}, error={type(error).__name__}")
+
+
+async def _record_late_outcome(credential_name, model, response, elapsed):
+    """Persist a real late result without billing, replaying, or sending it."""
+    code = response.status_code
+    log.info(f"[LATE RESPONSE] result: account={credential_name}, model={model}, status={code}, seconds={elapsed:.3f}")
+    if code == 200:
+        # Do not let an old success erase newer bans, errors or active cooldowns.
+        await credential_manager.record_api_call_result(
+            credential_name, True, mode="antigravity", model_name=model,
+            upstream_seconds=elapsed, record_error_state=False,
+        )
+        note_dynamic_warmup_outcome(credential_name, "success")
+        return
+    body = getattr(response, "content", getattr(response, "body", b""))
+    error_text = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else str(body)
+    relay = is_relay_transport_failure(getattr(response, "headers", None), error_text)
+    disposition = await decide_failure(code, error_text, relay_failure=relay)
+    if code == 403:
+        classified = classify_antigravity_403(error_text)
+        disposition = decide(code, error_text, forbidden_category=classified.category)
+    await apply_action(credential_manager, credential_name, disposition)
+    if disposition.demote_round_robin:
+        await _demote_capacity_account(credential_name)
+        record_capacity_window(model, disposition.upstream_delay_seconds)
+        if disposition.upstream_model:
+            record_capacity_window(disposition.upstream_model, disposition.upstream_delay_seconds)
+    cooldown = None
+    if code == 429 or disposition.model_cooldown:
+        cooldown = await _resolve_error_cooldown(code, error_text, credential_name, headers=getattr(response, "headers", None))
+    await record_api_call_error(
+        credential_manager, credential_name, code, cooldown, mode="antigravity",
+        model_name=model, error_message=error_text, upstream_seconds=elapsed,
+        record_error_state=disposition.record_error_state,
+    )
+
+
+def _first_output_timeout_response():
+    return Response(
+        json.dumps({"error": "等待上游首次响应超时"}),
+        status_code=504, media_type="application/json",
+    )
 
 
 def _apply_upstream_retry_after(
@@ -1607,6 +1690,8 @@ async def _stream_request_inner(
         return done
 
     async def record_billing_once(success: bool, status_code: Optional[int] = None, *, response=None):
+        if is_detached():
+            return
         nonlocal billing_recorded
         if billing_recorded:
             return
@@ -1741,6 +1826,7 @@ async def _stream_request_inner(
             final_payload["project"] = new_project_id
         return True
 
+    first_output_budget = (None if image_request else _text_first_output_budget(model_name, chain, seconds))
     retry_trace = None
     used_alternate = False
     alternate_reselects = 0  # 候选在本地准入被拒后已补选次数
@@ -1774,7 +1860,7 @@ async def _stream_request_inner(
         slot_holder = current_file  # 槽位归属固定为本轮尝试的账号，重试换号不影响释放
         pacing_waited = 0.0
 
-        deadline = FirstOutputDeadline(seconds) if next_model else None
+        deadline = first_output_budget.deadline() if first_output_budget else None
         stream = stream_post_async(
             url=target_url,
             body=final_payload,
@@ -1782,6 +1868,7 @@ async def _stream_request_inner(
             headers=auth_headers,
             proxy_url=proxy_url,
             transport="antigravity",
+            **({"idle_timeout": GEMINI4_REQUEST_TIMEOUT_SECONDS} if not image_request and model_name.startswith("gemini-4-") else {}),
             **({"first_output_deadline": deadline} if deadline else {}),
         )
         # 遥测采集点放在实际发送处：@observe_stream 装饰的是 stream_post_async，
@@ -1814,6 +1901,7 @@ async def _stream_request_inner(
                     attempt += 1
                     continue
                 response = _upstream_403_to_503(last_error_response) if last_error_response is not None else _account_pool_429()
+                _fast_error_fallback(model_name, chain, response, "local_admission")
                 await record_billing_once(False, response=response)
                 yield response
                 return
@@ -1837,366 +1925,393 @@ async def _stream_request_inner(
             output = stream
             if deadline is not None:
                 output = gate_first_output(stream, deadline.timer, next_model)
-            async for chunk in output:
-                if telemetry_attempt is not None:
-                    try:
-                        telemetry_attempt.observe(chunk)
-                    except Exception:  # noqa: BLE001
-                        pass
-                # 判断是否是Response对象
-                if isinstance(chunk, Response):
-                    telemetry_status = chunk.status_code
-                    if success_recorded and not image_request:
-                        max_retries = attempt
-                    status_code = chunk.status_code
-                    last_error_response = chunk  # 记录最后一次错误
+            # Gemini 4 uses the normal request deadline, including an active stream.
+            request_limit = first_output_budget.remaining() if not image_request and model_name.startswith("gemini-4-") else None
+            async with asyncio.timeout(request_limit):
+                async for chunk in output:
+                    if is_detached():
+                        late_response = chunk if isinstance(chunk, Response) else Response(status_code=200)
+                        telemetry_status = late_response.status_code
+                        await _record_late_outcome(current_file, model_name, late_response, time.monotonic() - attempt_started)
+                        return
+                    if telemetry_attempt is not None:
+                        try:
+                            telemetry_attempt.observe(chunk)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    # 判断是否是Response对象
+                    if isinstance(chunk, Response):
+                        telemetry_status = chunk.status_code
+                        if success_recorded and not image_request:
+                            max_retries = attempt
+                        status_code = chunk.status_code
+                        last_error_response = chunk  # 记录最后一次错误
 
-                    # 缓存错误解析结果,避免重复decode
-                    error_body = None
-                    try:
-                        error_body = chunk.body.decode('utf-8') if isinstance(chunk.body, bytes) else str(chunk.body)
-                    except Exception:
-                        error_body = ""
-                    _annotate_upstream_error(
-                        chunk, error_body, request_id=request_id, credential_name=current_file,
-                        model=model_name, upstream_request=final_payload, image_request=image_request,
-                    )
-                    response_elapsed = time.monotonic() - attempt_started
-                    if track_retry:
-                        retry_trace.respond(status_code, response_elapsed, chunk)
-                    # 侧车合成 502：上游未应答，按传输层失败处理（短冷却、不记错误码）。
-                    relay_failure = is_relay_transport_failure(
-                        getattr(chunk, "headers", None), error_body
-                    )
-                    if relay_failure:
-                        tag = await _note_relay_failure(
-                            current_file, getattr(chunk, "headers", None), error_body or ""
+                        # 缓存错误解析结果,避免重复decode
+                        error_body = None
+                        try:
+                            error_body = chunk.body.decode('utf-8') if isinstance(chunk.body, bytes) else str(chunk.body)
+                        except Exception:
+                            error_body = ""
+                        _annotate_upstream_error(
+                            chunk, error_body, request_id=request_id, credential_name=current_file,
+                            model=model_name, upstream_request=final_payload, image_request=image_request,
                         )
-                        log.warning(
-                            f"[ANTIGRAVITY STREAM] 侧车传输层失败（非上游 5xx）, "
-                            f"凭证: {current_file}, tag: {tag or '无'}, "
-                            f"正文: {(error_body or '')[:120]!r}"
+                        response_elapsed = time.monotonic() - attempt_started
+                        if track_retry:
+                            retry_trace.respond(status_code, response_elapsed, chunk)
+                        # 侧车合成 502：上游未应答，按传输层失败处理（短冷却、不记错误码）。
+                        relay_failure = is_relay_transport_failure(
+                            getattr(chunk, "headers", None), error_body
                         )
-                    # 失败归因与账号处置统一走 failure policy：侧车 502 只压 60s，
-                    # 容量型 503 只降权，配额型 503 只冷模型，服务级 503 与
-                    # 500/502 冷藏配置时长。链路层不再自行判断要不要冷藏账号。
-                    disposition = await decide_failure(
-                        status_code, error_body or "", relay_failure=relay_failure
-                    )
-                    await apply_hold(credential_manager, current_file, disposition)
-
-                    # 403 必须先分类；429/503/配置错误码继续走通用重试。
-                    allow_alternate = text_retry_decision(
-                        retry_config, status_code, image=image_request
-                    )
-                    if (
-                        allow_alternate is not None
-                        or status_code == 403
-                        or _is_retryable_status(status_code, DISABLE_ERROR_CODES)
-                    ):
-                        log.warning(
-                            f"[ANTIGRAVITY STREAM] 流式请求失败 (status={status_code}), "
-                            f"凭证: {current_file}, "
-                            f"分类: {disposition.describe() if status_code >= 500 or status_code == 429 or relay_failure else '-'}, "
-                            f"traceId: {_upstream_trace_id(getattr(chunk, 'headers', None)) or '无'}"
-                        )
-
-                        # 解析冷却时间（明确重置时间优先，其余 429 只短冷却）
-                        cooldown_until = None
-                        if status_code == 429 or disposition.model_cooldown:
-                            cooldown_until = await _resolve_error_cooldown(
-                                status_code, error_body, current_file,
-                                headers=getattr(chunk, "headers", None),
+                        if relay_failure:
+                            tag = await _note_relay_failure(
+                                current_file, getattr(chunk, "headers", None), error_body or ""
                             )
-
-                        if disposition.demote_round_robin:
-                            # 容量 503 归咎不到账号，但同一个号在窗口里会被反复撞上：
-                            # 把它在轮转队列里往后挪几步（软降权），不写冷却、不禁用。
-                            await _demote_capacity_account(current_file)
-
-                        classified_403 = None
-                        if status_code == 403:
-                            classified_403 = await _handle_antigravity_403(
-                                credential_name=current_file,
-                                credential_data=credential_data,
-                                model_name=model_name,
-                                error_text=error_body or "",
-                            )
-                            cooldown_until = classified_403.cooldown_until
-                            # 停用与冷藏统一由动作表执行；403 处理器只判定分类
-                            # 与「是否停用」，不再直接写账号字段。
-                            forbidden = decide(
-                                status_code, error_body or "",
-                                forbidden_category=classified_403.decision.category,
-                            )
-                            await apply_action(
-                                credential_manager, current_file, forbidden,
-                                disable_account=classified_403.disable_account,
-                            )
-                            # 所有会把账号移出轮转的 403 都隔离释放出口：
-                            # 没拿到 200 之前不再持有 IP。地区/绑定类 403 例外，
-                            # 它们的分支是换出口重试，释放只会制造漂移。
-                            _cat = classified_403.decision.category
-                            if should_release_after_403(_cat):
-                                try:
-                                    await quarantine_account(
-                                        current_file,
-                                        category=_cat,
-                                        disable=should_disable_after_403(
-                                            _cat, classified_403.disable_account
-                                        ),
-                                    )
-                                except Exception as exc:  # noqa: BLE001
-                                    log.warning(
-                                        f"[QUARANTINE] 403 release failed for {current_file}: "
-                                        f"{type(exc).__name__}: {exc}"
-                                    )
-
-                        if status_code == 429:
-                            # 归因带上该账号的恢复时刻，监控可直接显示「何时能再用」。
-                            chunk.rate_limit = with_reset_at(
-                                getattr(chunk, "rate_limit", None), cooldown_until
-                            )
-
-                        # 记录错误并切换凭证
-                        # 网关耗时只在最终结果时记一次：重试耗尽/重试关闭/403 判定不再重试
-                        capacity_error = disposition.retry_same_account
-                        retry_capacity_here = _should_retry_same_account(
-                            # 换号已经用过就不再补试：同一容量窗口里换过的号也在 503，
-                            # 再打一次注定失败，只多一次上游往返和延迟。
-                            requested=(
-                                capacity_error
-                                and not used_alternate
-                                and not success_recorded
-                            ),
-                            already_retried=capacity_retry_used,
-                            retry_enabled=retry_config["retry_enabled"],
-                            attempt=attempt,
-                            max_retries=max_retries,
-                        )
-                        stream_final_failure = (
-                            (attempt >= max_retries and not retry_capacity_here)
-                            or not retry_config["retry_enabled"]
-                            or (status_code in (403, 429) and not allow_alternate)
-                        )
-                        await record_api_call_error(
-                            credential_manager, current_file, status_code,
-                            cooldown_until, mode="antigravity", model_name=model_name,
-                            error_message=error_body,
-                            upstream_seconds=time.monotonic() - attempt_started,
-                            gateway_seconds=(time.monotonic() - gateway_started) if stream_final_failure else None,
-                            record_error_state=disposition.record_error_state,
-                        )
-
-                        if allow_alternate is not None:
-                            if status_code not in (403, 503):
-                                await handle_error_with_retry(
-                                    credential_manager, status_code, current_file,
-                                    False, attempt, max_retries,
-                                    mode="antigravity", error_text=error_body or "",
-                                    relay_failure=relay_failure,
-                                )
-                            if (
-                                not success_recorded
-                                and allow_alternate
-                                and sent_attempts == 1
-                                and attempt < max_retries
-                            ):
-                                if not capacity_error:
-                                    max_retries = attempt
-                                retry_trace = TextRetryTrace(
-                                    current_file, final_payload.get("model") or model_name,
-                                    chunk, response_elapsed,
-                                )
-                                alternate_skip.clear()
-                                try:
-                                    candidate = await alternate_account(
-                                        credential_manager, "antigravity", model_name, current_file,
-                                        credential_data, retry_interval,
-                                        reason_out=alternate_skip,
-                                    )
-                                except Exception:
-                                    if not capacity_error:
-                                        raise
-                                    candidate = None
-                                else:
-                                    retry_trace.selected(
-                                        candidate[0] if candidate else None,
-                                        model_name,
-                                        reason="" if candidate else alternate_skip.get("reason", ""),
-                                    )
-                                if candidate and await apply_cred_result(candidate):
-                                    used_alternate = True
-                                    max_retries = attempt + 1
-                                    alternate_ready = True
-                                    break
-                                if candidate and retry_trace is not None:
-                                    retry_trace.not_sent_reason(
-                                        apply_failure.get("reason") or "not_sendable"
-                                    )
-
-                        # 只有「模型级容量」这一类允许原号再试一次：
-                        # 不写 model_cooldowns（cooldown_until 保持 None）、不 sleep，
-                        # 再失败就透传上游 503。
-                        if retry_capacity_here:
-                            capacity_retry_used = True
-                            if retry_trace is not None:
-                                max_retries = attempt + 1
                             log.warning(
-                                "[ANTIGRAVITY STREAM] 503 分类=模型级容量耗尽，"
-                                "立即原号重试一次: "
-                                f"{current_file} / {model_name}, "
-                                f"{disposition.describe()}"
+                                f"[ANTIGRAVITY STREAM] 侧车传输层失败（非上游 5xx）, "
+                                f"凭证: {current_file}, tag: {tag or '无'}, "
+                                f"正文: {(error_body or '')[:120]!r}"
                             )
-                            need_retry = True
-                            same_account_retry = True
-                            capacity_same_account_retry = True
-                            break
+                        # 失败归因与账号处置统一走 failure policy：侧车 502 只压 60s，
+                        # 容量型 503 只降权，配额型 503 只冷模型，服务级 503 与
+                        # 500/502 冷藏配置时长。链路层不再自行判断要不要冷藏账号。
+                        disposition = await decide_failure(
+                            status_code, error_body or "", relay_failure=relay_failure
+                        )
+                        await apply_hold(credential_manager, current_file, disposition)
 
-                        if capacity_error:
-                            # 容量型 503 的一次原号重试已经用掉：不再换号重投。
-                            # 先记窗口（后续请求入口直接跳过本模型），有降级链
-                            # 就改投下一个模型，没有才把上游 503 交给客户端。
-                            record_capacity_window(
-                                model_name, disposition.upstream_delay_seconds
-                            )
-                            if disposition.upstream_model:
-                                record_capacity_window(
-                                    disposition.upstream_model,
-                                    disposition.upstream_delay_seconds,
-                                )
-                            chunk = _apply_upstream_retry_after(
-                                chunk, disposition.upstream_delay_seconds
-                            )
-                            fallback_model = _next_fallback_model(chain, model_name)
-                            if fallback_model is not None:
-                                log.warning(
-                                    "[ANTIGRAVITY STREAM] 模型级容量 503，降级到 "
-                                    f"{fallback_model}（原 {model_name}）: {current_file}"
-                                )
-                                raise CapacityFallbackRequired(
-                                    model_name, fallback_model, chunk
-                                )
-                            log.error(
-                                "[ANTIGRAVITY STREAM] 模型级容量 503 不再重试，"
-                                f"透传上游错误: {current_file} / {model_name}"
-                            )
-                            await record_billing_once(False, response=chunk)
-                            await _alert_all_accounts_unavailable_if_needed(
-                                model_name, attempted_credentials
-                            )
-                            yield chunk
-                            return
-
-                        if allow_alternate is not None:
-                            await record_billing_once(False, response=chunk)
-                            await _alert_all_accounts_unavailable_if_needed(model_name, attempted_credentials)
-                            yield _upstream_403_to_503(chunk)
-                            return
-
+                        # 403 必须先分类；429/503/配置错误码继续走通用重试。
+                        allow_alternate = text_retry_decision(
+                            retry_config, status_code, image=image_request
+                        )
                         if (
-                            classified_403 is not None
-                            and not used_alternate
-                            and not success_recorded
-                            and classified_403.rebind_retry
-                            and region_rebinds.get(current_file, 0) < _REGION_REBIND_LIMIT
+                            allow_alternate is not None
+                            or status_code == 403
+                            or _is_retryable_status(status_code, DISABLE_ERROR_CODES)
                         ):
-                            fresh = await _retry_same_account_on_new_egress(
-                                current_file, credential_data
+                            log.warning(
+                                f"[ANTIGRAVITY STREAM] 流式请求失败 (status={status_code}), "
+                                f"凭证: {current_file}, "
+                                f"分类: {disposition.describe() if status_code >= 500 or status_code == 429 or relay_failure else '-'}, "
+                                f"traceId: {_upstream_trace_id(getattr(chunk, 'headers', None)) or '无'}"
                             )
-                            if fresh and await apply_cred_result(
-                                (current_file, fresh), rebuild_payload=False
-                            ):
-                                region_rebinds[current_file] = (
-                                    region_rebinds.get(current_file, 0) + 1
+
+                            # 解析冷却时间（明确重置时间优先，其余 429 只短冷却）
+                            cooldown_until = None
+                            if status_code == 429 or disposition.model_cooldown:
+                                cooldown_until = await _resolve_error_cooldown(
+                                    status_code, error_body, current_file,
+                                    headers=getattr(chunk, "headers", None),
                                 )
-                                attempted_credentials.discard(current_file)
-                                rate_limited_credentials.discard(current_file)
+
+                            if disposition.demote_round_robin:
+                                # 容量 503 归咎不到账号，但同一个号在窗口里会被反复撞上：
+                                # 把它在轮转队列里往后挪几步（软降权），不写冷却、不禁用。
+                                await _demote_capacity_account(current_file)
+
+                            classified_403 = None
+                            if status_code == 403:
+                                classified_403 = await _handle_antigravity_403(
+                                    credential_name=current_file,
+                                    credential_data=credential_data,
+                                    model_name=model_name,
+                                    error_text=error_body or "",
+                                )
+                                cooldown_until = classified_403.cooldown_until
+                                # 停用与冷藏统一由动作表执行；403 处理器只判定分类
+                                # 与「是否停用」，不再直接写账号字段。
+                                forbidden = decide(
+                                    status_code, error_body or "",
+                                    forbidden_category=classified_403.decision.category,
+                                )
+                                await apply_action(
+                                    credential_manager, current_file, forbidden,
+                                    disable_account=classified_403.disable_account,
+                                )
+                                # 所有会把账号移出轮转的 403 都隔离释放出口：
+                                # 没拿到 200 之前不再持有 IP。地区/绑定类 403 例外，
+                                # 它们的分支是换出口重试，释放只会制造漂移。
+                                _cat = classified_403.decision.category
+                                if should_release_after_403(_cat):
+                                    try:
+                                        await quarantine_account(
+                                            current_file,
+                                            category=_cat,
+                                            disable=should_disable_after_403(
+                                                _cat, classified_403.disable_account
+                                            ),
+                                        )
+                                    except Exception as exc:  # noqa: BLE001
+                                        log.warning(
+                                            f"[QUARANTINE] 403 release failed for {current_file}: "
+                                            f"{type(exc).__name__}: {exc}"
+                                        )
+
+                            if status_code == 429:
+                                # 归因带上该账号的恢复时刻，监控可直接显示「何时能再用」。
+                                chunk.rate_limit = with_reset_at(
+                                    getattr(chunk, "rate_limit", None), cooldown_until
+                                )
+
+                            # 记录错误并切换凭证
+                            # 网关耗时只在最终结果时记一次：重试耗尽/重试关闭/403 判定不再重试
+                            capacity_error = disposition.retry_same_account
+                            retry_capacity_here = _should_retry_same_account(
+                                # 换号已经用过就不再补试：同一容量窗口里换过的号也在 503，
+                                # 再打一次注定失败，只多一次上游往返和延迟。
+                                requested=(
+                                    capacity_error
+                                    and not used_alternate
+                                    and not success_recorded
+                                ),
+                                already_retried=capacity_retry_used,
+                                retry_enabled=retry_config["retry_enabled"],
+                                attempt=attempt,
+                                max_retries=max_retries,
+                            )
+                            stream_final_failure = (
+                                (attempt >= max_retries and not retry_capacity_here)
+                                or not retry_config["retry_enabled"]
+                                or (status_code in (403, 429) and not allow_alternate)
+                            )
+                            await record_api_call_error(
+                                credential_manager, current_file, status_code,
+                                cooldown_until, mode="antigravity", model_name=model_name,
+                                error_message=error_body,
+                                upstream_seconds=time.monotonic() - attempt_started,
+                                gateway_seconds=(time.monotonic() - gateway_started) if stream_final_failure else None,
+                                record_error_state=disposition.record_error_state,
+                            )
+
+                            if capacity_error and not success_recorded and _fast_fallback_target(model_name, chain):
+                                record_capacity_window(model_name, disposition.upstream_delay_seconds)
+                                if disposition.upstream_model:
+                                    record_capacity_window(disposition.upstream_model, disposition.upstream_delay_seconds)
+                                _fast_error_fallback(
+                                    model_name, chain,
+                                    _apply_upstream_retry_after(last_error_response, disposition.upstream_delay_seconds),
+                                    REASON_CAPACITY_503,
+                                )
+                            if relay_failure and not success_recorded:
+                                _fast_error_fallback(model_name, chain, last_error_response, "transport_error")
+
+                            if allow_alternate is not None:
+                                if status_code not in (403, 503):
+                                    await handle_error_with_retry(
+                                        credential_manager, status_code, current_file,
+                                        False, attempt, max_retries,
+                                        mode="antigravity", error_text=error_body or "",
+                                        relay_failure=relay_failure,
+                                    )
+                                if (
+                                    not success_recorded
+                                    and allow_alternate
+                                    and sent_attempts == 1
+                                    and attempt < max_retries
+                                ):
+                                    if not capacity_error:
+                                        max_retries = attempt
+                                    retry_trace = TextRetryTrace(
+                                        current_file, final_payload.get("model") or model_name,
+                                        chunk, response_elapsed,
+                                    )
+                                    alternate_skip.clear()
+                                    try:
+                                        candidate = await alternate_account(
+                                            credential_manager, "antigravity", model_name, current_file,
+                                            credential_data, retry_interval,
+                                            reason_out=alternate_skip,
+                                        )
+                                    except Exception:
+                                        if not capacity_error:
+                                            raise
+                                        candidate = None
+                                    else:
+                                        retry_trace.selected(
+                                            candidate[0] if candidate else None,
+                                            model_name,
+                                            reason="" if candidate else alternate_skip.get("reason", ""),
+                                        )
+                                    if candidate and await apply_cred_result(candidate):
+                                        used_alternate = True
+                                        max_retries = attempt + 1
+                                        alternate_ready = True
+                                        break
+                                    if candidate and retry_trace is not None:
+                                        retry_trace.not_sent_reason(
+                                            apply_failure.get("reason") or "not_sendable"
+                                        )
+
+                            # 只有「模型级容量」这一类允许原号再试一次：
+                            # 不写 model_cooldowns（cooldown_until 保持 None）、不 sleep，
+                            # 再失败就透传上游 503。
+                            if retry_capacity_here:
+                                capacity_retry_used = True
+                                if retry_trace is not None:
+                                    max_retries = attempt + 1
+                                log.warning(
+                                    "[ANTIGRAVITY STREAM] 503 分类=模型级容量耗尽，"
+                                    "立即原号重试一次: "
+                                    f"{current_file} / {model_name}, "
+                                    f"{disposition.describe()}"
+                                )
                                 need_retry = True
                                 same_account_retry = True
+                                capacity_same_account_retry = True
                                 break
 
-                        if status_code in (403, 429):
-                            if status_code == 429 and await check_should_auto_ban(status_code):
-                                await handle_auto_ban(credential_manager, status_code, current_file, mode="antigravity")
-                            await record_billing_once(False, response=chunk)
-                            await _alert_all_accounts_unavailable_if_needed(model_name, attempted_credentials)
-                            yield chunk
-                            return
-
-                        should_retry = await handle_error_with_retry(
-                            credential_manager, status_code, current_file,
-                            retry_config["retry_enabled"], attempt, max_retries,
-                            mode="antigravity",
-                            error_text=error_body or "",
-                        )
-
-                        if should_retry and attempt < max_retries and lease_tracker is not None:
-                            await lease_tracker.release()
-
-                        if (
-                            should_retry
-                            and next_cred_task is None
-                            and attempt < max_retries
-                            and not image_request
-                        ):
-                            next_cred_task = asyncio.create_task(
-                                credential_manager.get_valid_credential(
-                                    mode="antigravity", model_name=model_name,
-                                    exclude_filenames=set(rate_limited_credentials),
+                            if capacity_error:
+                                # 容量型 503 的一次原号重试已经用掉：不再换号重投。
+                                # 先记窗口（后续请求入口直接跳过本模型），有降级链
+                                # 就改投下一个模型，没有才把上游 503 交给客户端。
+                                record_capacity_window(
+                                    model_name, disposition.upstream_delay_seconds
                                 )
+                                if disposition.upstream_model:
+                                    record_capacity_window(
+                                        disposition.upstream_model,
+                                        disposition.upstream_delay_seconds,
+                                    )
+                                chunk = _apply_upstream_retry_after(
+                                    chunk, disposition.upstream_delay_seconds
+                                )
+                                fallback_model = _next_fallback_model(chain, model_name)
+                                if fallback_model is not None:
+                                    log.warning(
+                                        "[ANTIGRAVITY STREAM] 模型级容量 503，降级到 "
+                                        f"{fallback_model}（原 {model_name}）: {current_file}"
+                                    )
+                                    raise CapacityFallbackRequired(
+                                        model_name, fallback_model, chunk
+                                    )
+                                log.error(
+                                    "[ANTIGRAVITY STREAM] 模型级容量 503 不再重试，"
+                                    f"透传上游错误: {current_file} / {model_name}"
+                                )
+                                await record_billing_once(False, response=chunk)
+                                await _alert_all_accounts_unavailable_if_needed(
+                                    model_name, attempted_credentials
+                                )
+                                yield chunk
+                                return
+
+                            if allow_alternate is not None:
+                                if not success_recorded and status_code in (429, 502, 503):
+                                    _fast_error_fallback(model_name, chain, chunk, "retry_exhausted")
+                                await record_billing_once(False, response=chunk)
+                                await _alert_all_accounts_unavailable_if_needed(model_name, attempted_credentials)
+                                yield _upstream_403_to_503(chunk)
+                                return
+
+                            if (
+                                classified_403 is not None
+                                and not used_alternate
+                                and not success_recorded
+                                and classified_403.rebind_retry
+                                and region_rebinds.get(current_file, 0) < _REGION_REBIND_LIMIT
+                            ):
+                                fresh = await _retry_same_account_on_new_egress(
+                                    current_file, credential_data
+                                )
+                                if fresh and await apply_cred_result(
+                                    (current_file, fresh), rebuild_payload=False
+                                ):
+                                    region_rebinds[current_file] = (
+                                        region_rebinds.get(current_file, 0) + 1
+                                    )
+                                    attempted_credentials.discard(current_file)
+                                    rate_limited_credentials.discard(current_file)
+                                    need_retry = True
+                                    same_account_retry = True
+                                    break
+
+                            if status_code in (403, 429):
+                                if status_code == 429 and await check_should_auto_ban(status_code):
+                                    await handle_auto_ban(credential_manager, status_code, current_file, mode="antigravity")
+                                await record_billing_once(False, response=chunk)
+                                await _alert_all_accounts_unavailable_if_needed(model_name, attempted_credentials)
+                                yield chunk
+                                return
+
+                            should_retry = await handle_error_with_retry(
+                                credential_manager, status_code, current_file,
+                                retry_config["retry_enabled"], attempt, max_retries,
+                                mode="antigravity",
+                                error_text=error_body or "",
                             )
 
-                        if should_retry and attempt < max_retries:
-                            need_retry = True
-                            break  # 跳出内层循环，准备重试
+                            if should_retry and attempt < max_retries and lease_tracker is not None:
+                                await lease_tracker.release()
+
+                            if (
+                                should_retry
+                                and next_cred_task is None
+                                and attempt < max_retries
+                                and not image_request
+                            ):
+                                next_cred_task = asyncio.create_task(
+                                    credential_manager.get_valid_credential(
+                                        mode="antigravity", model_name=model_name,
+                                        exclude_filenames=set(rate_limited_credentials),
+                                    )
+                                )
+
+                            if should_retry and attempt < max_retries:
+                                need_retry = True
+                                break  # 跳出内层循环，准备重试
+                            else:
+                                # 不重试，直接返回原始错误（上游 403 改写为 503）
+                                log.error(f"[ANTIGRAVITY STREAM] 达到最大重试次数或不应重试，返回原始错误")
+                                await record_billing_once(False, response=chunk)
+                                await _alert_all_accounts_unavailable_if_needed(
+                                    model_name, attempted_credentials
+                                )
+                                yield _upstream_403_to_503(chunk)
+                                return
                         else:
-                            # 不重试，直接返回原始错误（上游 403 改写为 503）
-                            log.error(f"[ANTIGRAVITY STREAM] 达到最大重试次数或不应重试，返回原始错误")
-                            await record_billing_once(False, response=chunk)
+                            # 错误码不在禁用码当中，直接返回，无需重试
+                            log.error(f"[ANTIGRAVITY STREAM] 流式请求失败，非重试错误码 (status={status_code}), 凭证: {current_file}, traceId: {_upstream_trace_id(getattr(chunk, 'headers', None)) or '无'}")
+                            await record_api_call_error(
+                                credential_manager, current_file, status_code,
+                                None, mode="antigravity", model_name=model_name,
+                                error_message=error_body,
+                                upstream_seconds=time.monotonic() - attempt_started,
+                                gateway_seconds=time.monotonic() - gateway_started
+                            )
+                            await record_billing_once(False, status_code=status_code)
                             await _alert_all_accounts_unavailable_if_needed(
                                 model_name, attempted_credentials
                             )
-                            yield _upstream_403_to_503(chunk)
+                            yield chunk
                             return
                     else:
-                        # 错误码不在禁用码当中，直接返回，无需重试
-                        log.error(f"[ANTIGRAVITY STREAM] 流式请求失败，非重试错误码 (status={status_code}), 凭证: {current_file}, traceId: {_upstream_trace_id(getattr(chunk, 'headers', None)) or '无'}")
-                        await record_api_call_error(
-                            credential_manager, current_file, status_code,
-                            None, mode="antigravity", model_name=model_name,
-                            error_message=error_body,
-                            upstream_seconds=time.monotonic() - attempt_started,
-                            gateway_seconds=time.monotonic() - gateway_started
-                        )
-                        await record_billing_once(False, status_code=status_code)
-                        await _alert_all_accounts_unavailable_if_needed(
-                            model_name, attempted_credentials
-                        )
+                        # 不是Response，说明是真流，直接yield返回
+                        if track_retry and not success_recorded:
+                            retry_trace.respond(200, time.monotonic() - attempt_started)
+                        done = consume_usage_chunk(chunk)
+                        next_model = None
+                        # 只在第一个chunk时记录成功
+                        if not success_recorded:
+                            from src.antigravity_pacing import note_success
+
+                            note_success(current_file)
+                            await record_api_call_success(
+                                credential_manager, current_file, mode="antigravity", model_name=model_name,
+                                upstream_seconds=time.monotonic() - attempt_started,
+                                gateway_seconds=time.monotonic() - gateway_started
+                            )
+                            success_recorded = True
+                            log.debug(f"[ANTIGRAVITY STREAM] 开始接收流式响应，模型: {model_name}")
+
+                        if done and not image_request:
+                            await record_billing_once(True, status_code=200)
                         yield chunk
-                        return
-                else:
-                    # 不是Response，说明是真流，直接yield返回
-                    if track_retry and not success_recorded:
-                        retry_trace.respond(200, time.monotonic() - attempt_started)
-                    done = consume_usage_chunk(chunk)
-                    next_model = None
-                    # 只在第一个chunk时记录成功
-                    if not success_recorded:
-                        from src.antigravity_pacing import note_success
 
-                        note_success(current_file)
-                        await record_api_call_success(
-                            credential_manager, current_file, mode="antigravity", model_name=model_name,
-                            upstream_seconds=time.monotonic() - attempt_started,
-                            gateway_seconds=time.monotonic() - gateway_started
-                        )
-                        success_recorded = True
-                        log.debug(f"[ANTIGRAVITY STREAM] 开始接收流式响应，模型: {model_name}")
-
-                    if done and not image_request:
-                        await record_billing_once(True, status_code=200)
-                    yield chunk
+            if is_detached():
+                # An empty late stream must not start a new account attempt.
+                await _record_late_transport_failure(current_file, model_name, ValueError("empty upstream response"))
+                return
 
             if alternate_ready:
                 attempt += 1
@@ -2292,13 +2407,13 @@ async def _stream_request_inner(
                 attempt += 1
                 continue  # 重试
 
-        except FirstOutputTimeoutError:
-            if track_retry:
-                await record_billing_once(False, status_code=504)
-                yield _alternate_first_output_timeout()
-                return
-            log.info(f"[ANTIGRAVITY] {model_name} 首字等待超过 {seconds} 秒，切换到 {next_model}")
-            raise
+        except FirstOutputTimeoutError as exc:
+            if next_model:
+                exc.model = model_name
+                raise
+            await record_billing_once(False, status_code=504)
+            yield _first_output_timeout_response()
+            return
         except (CredentialSlotWaitTimeout, AccountUsageLimitReached) as exc:
             if admission is not None:
                 admission.close()
@@ -2359,6 +2474,7 @@ async def _stream_request_inner(
                 last_error_response if used_alternate and last_error_response is not None
                 else _credential_slot_backpressure_response(exc)
             )
+            _fast_error_fallback(model_name, chain, response, "local_admission")
             await record_billing_once(False, response=response)
             yield response
             return
@@ -2366,6 +2482,18 @@ async def _stream_request_inner(
             # 模型级容量 503 且配置了降级链：交给外层换模型重投。
             raise
         except Exception as e:
+            if is_detached():
+                await _record_late_transport_failure(current_file, model_name, e)
+                return
+
+            if not image_request and model_name.startswith("gemini-4-") and isinstance(e, (httpx.TimeoutException, TimeoutError)):
+                await record_billing_once(False, status_code=504)
+                yield _first_output_timeout_response()
+                return
+            if isinstance(e, (httpx.TransportError, ConnectionError, TimeoutError)) and not success_recorded and not image_request:
+                response = Response('{"error":"上游连接失败"}', status_code=502, media_type="application/json")
+                _fast_error_fallback(model_name, chain, response, "transport_error")
+
             if last_error_response is not None and last_error_response.status_code in (403, 429):
                 await record_billing_once(False, response=last_error_response)
                 yield last_error_response
@@ -2477,22 +2605,25 @@ async def _model_attempts(body, native, headers, api_key_id, lease_tracker, requ
     retired_models: Set[str] = set()
     fallback_trace = ModelFallbackTrace()
     while True:
-        inner = _stream_request_inner(
-            body=body, native=native, headers=headers, api_key_id=api_key_id,
-            lease_tracker=lease_tracker, request_model=original, fallback_settings=settings,
-            gateway_started=started, model_fallback_trace=fallback_trace,
-        )
+        def make_inner():
+            return _stream_request_inner(
+                body=body, native=native, headers=headers, api_key_id=api_key_id,
+                lease_tracker=lease_tracker, request_model=original, fallback_settings=settings,
+                gateway_started=started, model_fallback_trace=fallback_trace,
+            )
+        observe = settings[1] > 0 and _fast_fallback_target(body.get("model", ""), settings[0])
+        inner = observed_stream(make_inner) if observe else make_inner()
         try:
             async for item in inner:
                 yield item
             return
         except FirstOutputTimeoutError as exc:
-            fallback_trace.record(REASON_TTFT_TIMEOUT, body.get("model", ""), exc.next_model)
+            fallback_trace.record(REASON_TTFT_TIMEOUT, getattr(exc, "model", body.get("model", "")), exc.next_model)
             body = {**body, "model": exc.next_model}
         except CapacityFallbackRequired as exc:
             # 模型级容量 503：窗口内换号无意义，改投链上下一个模型；降级目标也
             # 被拒时把上游 503（含 Retry-After）交回客户端。
-            fallback_trace.record(REASON_CAPACITY_503, exc.model, exc.next_model)
+            fallback_trace.record(exc.reason, exc.model, exc.next_model)
             retired_models.add(exc.model)
             if exc.next_model in retired_models:
                 yield exc.response
@@ -3001,15 +3132,18 @@ async def non_stream_request(
     fallback_trace = ModelFallbackTrace()
     while True:
         try:
-            return await _non_stream_text_attempt(
+            make_attempt = lambda: _non_stream_text_attempt(
                 body, headers, api_key_id, original_model, settings, gateway_started,
                 fallback_trace,
             )
+            if settings[1] > 0 and _fast_fallback_target(body.get("model", ""), settings[0]):
+                return await observed_request(make_attempt)
+            return await make_attempt()
         except FirstOutputTimeoutError as exc:
-            fallback_trace.record(REASON_TTFT_TIMEOUT, body.get("model", ""), exc.next_model)
+            fallback_trace.record(REASON_TTFT_TIMEOUT, getattr(exc, "model", body.get("model", "")), exc.next_model)
             body = {**body, "model": exc.next_model}
         except CapacityFallbackRequired as exc:
-            fallback_trace.record(REASON_CAPACITY_503, exc.model, exc.next_model)
+            fallback_trace.record(exc.reason, exc.model, exc.next_model)
             # 模型级容量 503：本模型在这个窗口里换号也不会成功，改投链上下一个
             # 模型；链尾或降级目标也被判容量时，把上游 503（含 Retry-After）交回。
             retired_models.add(exc.model)
@@ -3130,6 +3264,8 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
         status_code: Optional[int] = None,
         *, response=None,
     ):
+        if is_detached():
+            return
         nonlocal billing_recorded, usage_metadata, upstream_model, billing_gateway_seconds
         if billing_recorded:
             return
@@ -3257,6 +3393,7 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
             final_payload["project"] = new_project_id
         return True
 
+    first_output_budget = _text_first_output_budget(model_name, settings[0], settings[1])
     retry_trace = None
     used_alternate = False
     alternate_reselects = 0  # 候选在本地准入被拒后已补选次数
@@ -3294,6 +3431,7 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
                     attempt += 1
                     continue
                 response = _upstream_403_to_503(last_error_response) if last_error_response is not None else _account_pool_429()
+                _fast_error_fallback(model_name, settings[0], response, "local_admission")
                 await record_billing_once(False, response=response)
                 return response
             with measure_phase("usage_admission"):
@@ -3315,20 +3453,24 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
                     current_file, final_payload.get("model") or model_name,
                     same_account=capacity_retry_used,
                 )
-            deadline = FirstOutputDeadline(settings[1]) if next_model else None
+            deadline = first_output_budget.deadline() if first_output_budget else None
             post = post_async(
                 url=target_url,
                 json=final_payload,
                 headers=auth_headers,
                 proxy_url=proxy_url,
                 transport="antigravity",
-                timeout=300.0,
+                timeout=GEMINI4_REQUEST_TIMEOUT_SECONDS if model_name.startswith("gemini-4-") else 300.0,
                 **({"first_output_deadline": deadline} if deadline else {}),
             )
             if deadline:
                 try:
                     async with deadline.timer:
-                        response = await post
+                        if model_name.startswith("gemini-4-"):
+                            async with asyncio.timeout(first_output_budget.remaining()):
+                                response = await post
+                        else:
+                            response = await post
                 except TimeoutError as exc:
                     if deadline.timer.expired():
                         raise FirstOutputTimeoutError(next_model) from exc
@@ -3337,6 +3479,11 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
                 response = await post
             mark_stage("post_exit")
             upstream_elapsed = time.monotonic() - attempt_started
+            if is_detached():
+                if usage_attempt and response.status_code not in (403, 429):
+                    await usage_attempt.confirm_response(response)
+                await _record_late_outcome(current_file, model_name, response, upstream_elapsed)
+                return Response(status_code=204)
             if track_retry:
                 retry_trace.respond(response.status_code, upstream_elapsed)
             if usage_attempt and response.status_code not in (403, 429):
@@ -3531,6 +3678,18 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
                         record_error_state=disposition.record_error_state,
                     )
 
+                    if capacity_error and _fast_fallback_target(model_name, settings[0]):
+                        record_capacity_window(model_name, disposition.upstream_delay_seconds)
+                        if disposition.upstream_model:
+                            record_capacity_window(disposition.upstream_model, disposition.upstream_delay_seconds)
+                        _fast_error_fallback(
+                            model_name, settings[0],
+                            _apply_upstream_retry_after(last_error_response, disposition.upstream_delay_seconds),
+                            REASON_CAPACITY_503,
+                        )
+                    if relay_failure:
+                        _fast_error_fallback(model_name, settings[0], last_error_response, "transport_error")
+
                     if allow_alternate is not None:
                         if status_code not in (403, 503):
                             await handle_error_with_retry(
@@ -3628,6 +3787,8 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
                         return last_error_response
 
                     if allow_alternate is not None:
+                        if status_code in (429, 502, 503):
+                            _fast_error_fallback(model_name, settings[0], last_error_response, "retry_exhausted")
                         await record_billing_once(False, response=last_error_response)
                         await _alert_all_accounts_unavailable_if_needed(model_name, attempted_credentials)
                         return _upstream_403_to_503(last_error_response)
@@ -3798,18 +3959,31 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
                 last_error_response if used_alternate and last_error_response is not None
                 else _credential_slot_backpressure_response(exc)
             )
+            _fast_error_fallback(model_name, settings[0], response, "local_admission")
             await record_billing_once(False, response=response)
             return response
-        except FirstOutputTimeoutError:
-            if track_retry:
-                await record_billing_once(False, status_code=504)
-                return _alternate_first_output_timeout()
-            raise
+        except FirstOutputTimeoutError as exc:
+            if next_model:
+                exc.model = model_name
+                raise
+            await record_billing_once(False, status_code=504)
+            return _first_output_timeout_response()
         except CapacityFallbackRequired:
             # 模型级容量 503 且配置了降级链：交给外层换模型重投，
             # 这一跳不能落进下面的通用异常处理（会被当成传输异常重试同模型）。
             raise
         except Exception as e:
+            if is_detached():
+                await _record_late_transport_failure(current_file, model_name, e)
+                return
+
+            if isinstance(e, (httpx.TransportError, ConnectionError, TimeoutError)):
+                response = Response('{"error":"上游连接失败"}', status_code=502, media_type="application/json")
+                _fast_error_fallback(model_name, settings[0], response, "transport_error")
+                if model_name.startswith("gemini-4-") and isinstance(e, (httpx.TimeoutException, TimeoutError)):
+                    await record_billing_once(False, status_code=504)
+                    return _first_output_timeout_response()
+
             if last_error_response is not None and last_error_response.status_code in (403, 429):
                 await record_billing_once(False, response=last_error_response)
                 return last_error_response

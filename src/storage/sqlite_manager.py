@@ -1779,26 +1779,15 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
         return True
 
     async def _force_warmup_for_new_credential(self, filename: str) -> None:
-        """新导入账号强制进入养号梯子（头 ramp_hours 小时低量）。
-
-        生产事故：12-01 那批号导入 3 分钟后就以 242 次/小时满载，51 分钟后整批
-        403 TOS，且 `antigravity_warmup_accounts` 里没有它们任何一行；活下来的
-        11-20 批 16/17 个号都进过梯子。所以这里**不看开关**：只要是通过凭证写入
-        路径新增的 antigravity 账号（面板上传 / OAuth 授权 / 导入队列），一律进
-        level 0，并把小时预算压到 ``NEW_ACCOUNT_WARMUP_CONFIG["hourly_cap"]``。
-        失败只记日志：养号登记不该让「导入账号」这个动作整体失败。
-        """
+        """New accounts start the configured wall-clock observation schedule."""
         try:
-            from src.antigravity_dynamic_warmup import NEW_ACCOUNT_WARMUP_CONFIG
-
             result = await self.set_antigravity_warmup(
-                [filename], "start", config=dict(NEW_ACCOUNT_WARMUP_CONFIG)
+                [filename], "start"
             )
             state = (result or {}).get(os.path.basename(filename)) or {}
             log.warning(
                 f"[WARMUP] 新账号 {filename} 已强制进入养号 level 0"
-                f"（{NEW_ACCOUNT_WARMUP_CONFIG['hourly_cap']} 次/小时，"
-                f"{NEW_ACCOUNT_WARMUP_CONFIG['ramp_hours']} 小时内渐进放量，"
+                f"（按观察天数渐进放量，"
                 f"changed={state.get('changed')}）"
             )
         except Exception as exc:  # noqa: BLE001 - 登记失败不阻塞导入
@@ -6335,6 +6324,17 @@ class SQLiteManager(AntigravityWarmupStore, AntigravityTelemetryStore):
         except Exception as e:
             log.error(f"Error clearing all model cooldowns for {filename}: {e}")
             return False
+
+    async def record_late_success(self, filename: str, mode: str = "antigravity") -> None:
+        """Observe late success without clearing newer errors, holds or bans."""
+        self._ensure_initialized()
+        table = self._get_table_name(mode)
+        async with sqlite_connect(self._db_path) as db:
+            await db.execute(
+                f"UPDATE {table} SET last_success = unixepoch() WHERE filename = ?",
+                (os.path.basename(filename),),
+            )
+            await db.commit()
 
     async def record_success(
         self,

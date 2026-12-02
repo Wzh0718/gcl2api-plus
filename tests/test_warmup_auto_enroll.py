@@ -1,15 +1,4 @@
-"""新号强制进养号：导入即登记 L0 + 小时硬预算，覆盖导入不动进度。
-
-2026-12-01 生产事故：12-01 那批号导入 3 分钟后以 242 次/小时满载，51 分钟后
-整批 403 TOS，且 `antigravity_warmup_accounts` 里没有它们任何一行；活下来的
-11-20 批 16/17 个号都进过养号梯子。所以这里锁住四条行为：
-
-1. 登记发生在**凭证写入路径**（`store_credential`），覆盖面板上传 / OAuth 授权 /
-   导入队列，不依赖调用方记得手动登记；
-2. **没有开关**：新号一律进 L0，且带 `hourly_cap` 小时预算；
-3. 只有首次导入才登记，重复导入（token 刷新、覆盖上传）不重置进度；
-4. 面板把这条策略写成只读说明，不再提供可关闭的复选框。
-"""
+"""新账号在凭证写入路径自动按默认观察天数养号，覆盖导入不重置进度。"""
 
 import asyncio
 from pathlib import Path
@@ -29,17 +18,16 @@ def store(tmp_path, monkeypatch):
     return manager
 
 
-def test_new_credential_is_force_enrolled_with_hourly_budget(store):
+def test_new_credential_is_force_enrolled_with_observation_days(store):
     async def scenario():
         await store.store_credential("fresh.json", {"access_token": "y"}, mode="antigravity")
         state = await store.get_antigravity_warmup("fresh.json")
         assert state["status"] == "warming"
         assert state["level"] == 0
         assert state["limits"]["account_concurrency"] == 1
-        # 起手 30s 间隔 + 60 次/小时硬预算，24 小时后自动放开。
+        # 从 30 秒发起间隔开始，默认 3 天过渡。
         assert state["limits"]["account_interval"] == pytest.approx(30.0)
-        assert state["limits"]["hourly_cap"] == 60
-        assert state["limits"]["ramp_hours"] == 24
+        assert state["config"]["observation_days"] == 3
 
     asyncio.run(scenario())
 

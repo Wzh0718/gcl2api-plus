@@ -256,8 +256,9 @@ class _TimedStream(httpx.AsyncByteStream):
         self.seen = False
 
     async def __aiter__(self):
+        from src.late_response import is_detached
         async for chunk in self.stream:
-            if chunk:
+            if chunk and not is_detached():
                 elapsed = time.monotonic() - self.started
                 if not self.seen:
                     self.seen = True

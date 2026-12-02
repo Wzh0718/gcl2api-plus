@@ -153,23 +153,18 @@ def test_compose_storage_selection_respects_service_environment(monkeypatch):
     assert main_backend() == "mysql"
 
 
-@pytest.mark.parametrize("backend", ["postgresql", "mysql"])
+@pytest.mark.parametrize("backend", ["sqlite", "postgresql", "mysql"])
 async def test_warmup_completion_and_legacy_restart(backend, tmp_path, monkeypatch):
-    from tests.test_antigravity_dynamic_warmup import (
-        assert_automatic_completion,
-        patch_ladder,
-    )
+    import time
     from src.storage.sqlite_pragmas import connect
+    from tests.test_warmup_observation_days import CONFIG, DAY
 
-    # 养号已改为「驻留时长 × 本档成功」双门控，这里把阶梯压到测试尺度，
-    # 断言仍然验证「满档后自动 active + 重启后 legacy 号自动收敛」。
-    patch_ladder(monkeypatch, dwell_seconds=10.0, need=2)
-
-    setting = "MAIN_MYSQL_DSN" if backend == "mysql" else "MAIN_POSTGRES_DSN"
-    dsn = os.getenv("TEST_" + setting)
-    if not dsn:
-        pytest.skip("Requires TEST_" + setting)
-    monkeypatch.setenv(setting, dsn)
+    if backend != "sqlite":
+        setting = "MAIN_MYSQL_DSN" if backend == "mysql" else "MAIN_POSTGRES_DSN"
+        dsn = os.getenv("TEST_" + setting)
+        if not dsn:
+            pytest.skip("Requires TEST_" + setting)
+        monkeypatch.setenv(setting, dsn)
     monkeypatch.setenv("CREDENTIALS_DIR", str(tmp_path))
     monkeypatch.setenv("MAIN_POSTGRES_SCHEMA", "warmup_" + uuid4().hex)
     monkeypatch.setenv("REDIS_URL", "")
@@ -180,15 +175,20 @@ async def test_warmup_completion_and_legacy_restart(backend, tmp_path, monkeypat
         await storage.initialize()
         manager = storage._backend
         await manager.store_credential(name, {"access_token": "test"}, mode="antigravity")
-        await assert_automatic_completion(manager, name, "test:" + name)
-        # Simulate the old version leaving a full-level account warming.
+        await manager.set_antigravity_warmup([name], "start", CONFIG)
         async with connect(manager._db_path) as db:
-            await db.execute("UPDATE antigravity_warmup_accounts SET status='warming' WHERE credential_name=?", (name,))
+            await db.execute("UPDATE antigravity_warmup_accounts SET stage_started_at=? WHERE credential_name=?", (time.time() - 11 * DAY, name))
             await db.commit()
+        state = await manager.get_antigravity_warmup(name)
+        assert state["status"] == "active" and state["limits"]["account_interval"] == 2
+        lease = await manager.acquire_antigravity_warmup_lease(name)
+        assert lease["enabled"] and lease["acquired"]
+        await manager.release_antigravity_warmup_lease(lease["lease_id"])
         await storage.close()
         storage = StorageAdapter()
         await storage.initialize()
         state = await storage._backend.get_antigravity_warmup(name)
-        assert state["status"] == "active" and state["level"] == 2
+        assert state["status"] == "active" and state["limits"]["account_concurrency"] == 5
+        assert not (await storage._backend.acquire_antigravity_warmup_lease(name))["acquired"]
     finally:
         await storage.close()
