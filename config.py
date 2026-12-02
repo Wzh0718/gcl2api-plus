@@ -69,6 +69,7 @@ ENV_MAPPINGS = {
     "SENSITIVE_WORD_USE_DEFAULT_KEYWORDS": "sensitive_word_use_default_keywords",
     "COMPATIBILITY_MODE": "compatibility_mode_enabled",
     "RETURN_THOUGHTS_TO_FRONTEND": "return_thoughts_to_frontend",
+    "MODEL_THINKING_POLICY": "model_thinking_policy",
     "ANTIGRAVITY_SWITCH_CREDENTIAL": "antigravity_switch_credential_enabled",
     "ANTIGRAVITY_MODEL_FALLBACK_CHAIN": "antigravity_model_fallback_chain",
     "ANTIGRAVITY_TTFT_FALLBACK_SECONDS": "antigravity_ttft_fallback_seconds",
@@ -553,6 +554,26 @@ async def get_return_thoughts_to_frontend() -> bool:
         return env_value.lower() in ("true", "1", "yes", "on")
 
     return bool(await get_config_value("return_thoughts_to_frontend", True))
+
+
+async def get_model_thinking_policy() -> str:
+    """
+    全局模型思考策略（密钥级 thinking_policy 可覆盖）。
+
+    - auto   允许思考，按客户端请求与模型后缀（历史行为）
+    - lowest 不允许提档，压到该模型最低可用档
+    - off    优先不思考：2.5 发 thinkingBudget=0，3.x 无关闭能力则退最低档
+
+    Environment variable: MODEL_THINKING_POLICY
+    Database config key: model_thinking_policy
+    Default: auto
+    """
+    from src.thinking_policy import normalize_policy
+
+    env_value = os.getenv("MODEL_THINKING_POLICY")
+    if env_value:
+        return normalize_policy(env_value)
+    return normalize_policy(await get_config_value("model_thinking_policy", "auto"))
 
 
 async def get_antigravity_stream2nostream() -> bool:

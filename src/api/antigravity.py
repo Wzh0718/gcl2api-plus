@@ -549,7 +549,14 @@ async def wrap_cli_request(
         if isinstance(gen_cfg, dict):
             gen_cfg.setdefault("maxOutputTokens", info.get("max_output_tokens") or 65536)
             budget = info.get("thinking_budget")
-            if info.get("supports_thinking") and budget is not None:
+            # 思考策略不是 auto 时，normalize 阶段已经按策略写好/清除了
+            # thinkingConfig，这里不能再按目录默认值补回来。
+            from src.claude_routing import key_thinking_policy
+            if (
+                key_thinking_policy() == "auto"
+                and info.get("supports_thinking")
+                and budget is not None
+            ):
                 gen_cfg.setdefault(
                     "thinkingConfig",
                     {"includeThoughts": True, "thinkingBudget": budget},
