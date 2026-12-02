@@ -4757,14 +4757,35 @@ function _cmResultCell(row) {
     return `<td class="cm-result-cell">${chip}${attemptsSup}${verdict}</td>`;
 }
 
+const CM_RETRY_REASON_LABELS = {
+    hourly_cap: '养号小时预算已满',
+    not_selectable: '养号未就绪',
+    warmup_unavailable: '养号不可用',
+    no_project: '缺少 project_id',
+    no_token: '缺少 access_token',
+    rate_limited: '本次请求内已限流',
+    not_sendable: '本地准入被拒',
+};
+
+function _cmRetryReasonText(reason) {
+    if (!reason) return '';
+    return CM_RETRY_REASON_LABELS[reason] || String(reason);
+}
+
 function _cmTextRetryCells(row) {
     const retry = row.request_features?.text_account_retry;
     if (!retry?.attempts?.length) return null;
     const labels = {sent: '换号 1 次', no_candidate: '无备选账号', not_sent: '未发送', selection_failed: '选取账号失败'};
     const label = labels[retry.state] || '未记录';
     const first = retry.attempts[0];
-    const outcome = (attempt, index) => index === 1 && retry.state === 'not_sent' && attempt.kind !== 'same_account'
-        ? '未发送' : attempt.status_code == null ? '未收到响应' : `HTTP ${attempt.status_code}`;
+    const outcome = (attempt, index) => {
+        const reason = _cmRetryReasonText(attempt.reason);
+        if (index === 1 && retry.state === 'not_sent' && attempt.kind !== 'same_account') {
+            return reason ? `未发送（${reason}）` : '未发送';
+        }
+        if (attempt.status_code == null) return reason ? `未收到响应（${reason}）` : '未收到响应';
+        return `HTTP ${attempt.status_code}`;
+    };
     const lines = retry.attempts.map((attempt, index) => {
         const stage = attempt.kind === 'same_account' ? '原号重试' : index ? '备选账号' : '原账号';
         const fields = [stage, _cmMask(attempt.user_email || attempt.credential_name, String)];
@@ -4779,13 +4800,17 @@ function _cmTextRetryCells(row) {
         return fields.join(' · ');
     });
     const statusTexts = retry.attempts.map((attempt, index) =>
-        attempt.status_code == null ? outcome(attempt, index) : String(attempt.status_code));
+        attempt.status_code == null
+            ? (index === 1 && retry.state === 'not_sent' ? '未发送' : '无响应')
+            : String(attempt.status_code));
     const codes = _cmCompactTexts(statusTexts);
     const lastCode = [...retry.attempts].reverse().find(attempt => attempt.status_code != null)?.status_code;
     const tone = lastCode == null ? 'muted' : lastCode < 300 ? 'ok' : lastCode < 500 ? 'warn' : 'fail';
     const chain = `<span class="cm-code cm-code-${tone}">${_cmEscape(codes)}</span>`;
     const outcomes = retry.attempts.map(outcome).join(' → ');
-    const tooltipLines = ['no_candidate', 'selection_failed'].includes(retry.state) ? [label, ...lines] : lines;
+    const stateReason = _cmRetryReasonText(retry.reason);
+    const tooltipLines = ['no_candidate', 'selection_failed'].includes(retry.state)
+        ? [stateReason ? `${label}（${stateReason}）` : label, ...lines] : lines;
     return {
         status: _cmTooltipTrigger(chain, tooltipLines, `${outcomes}，${label}，查看重试详情`, true),
         account: _cmMask(first.user_email || first.credential_name),
