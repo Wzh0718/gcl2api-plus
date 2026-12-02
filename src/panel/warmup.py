@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import time
-
 import os
 from typing import Any, Iterable, Literal, Mapping
 
@@ -127,15 +125,15 @@ async def _ban_age_distribution(storage: Any) -> dict[str, Any]:
 class WarmupBatchRequest(BaseModel):
     filenames: list[str] = Field(min_length=1, max_length=1000)
     action: Literal["start", "cancel", "resume", "complete", "restart"]
-    config: dict[str, int] | None = None
+    config: dict[str, float] | None = None
 
 
 class WarmupAccountRequest(BaseModel):
     action: Literal["start", "cancel", "resume", "complete", "restart"]
-    config: dict[str, int] | None = None
+    config: dict[str, float] | None = None
 
 
-def _validated_config(config: dict[str, Any]) -> dict[str, int]:
+def _validated_config(config: dict[str, Any]) -> dict[str, float]:
     unknown = set(config) - set(DEFAULT_WARMUP_CONFIG)
     if unknown:
         raise ValueError(f"未知养号参数: {', '.join(sorted(unknown))}")
@@ -155,49 +153,15 @@ async def get_warmup_overview(_token: str = Depends(verify_panel_token)):
     stored = await storage.get_config("antigravity_warmup_defaults", {})
     defaults = normalize_warmup_config(stored)
     overview = await storage._backend.list_antigravity_warmup()
-    from config import (
-        get_antigravity_warmup_min_success,
-        get_antigravity_warmup_stage_hours,
-    )
-
-    stage_hours = await get_antigravity_warmup_stage_hours()
-    min_success = await get_antigravity_warmup_min_success()
     for state in overview["accounts"].values():
-        config = state["config"]
-        state["target_limits"] = warmup_limits(config, config["max_level"])
-        # 看板 v2：本档驻留进度与预计满档时间（按旧数据缺失字段时降级为 None）。
-        level = int(state.get("level") or 0)
-        max_level = int(config["max_level"])
-        started = float(state.get("stage_started_at") or 0)
-        idx = min(level, max(len(stage_hours) - 1, 0))
-        need_hours = float(stage_hours[idx]) if stage_hours else 24.0
-        need_success = int(min_success[min(idx, len(min_success) - 1)]) if min_success else 20
-        state["stage"] = {
-            "need_hours": need_hours,
-            "need_success": need_success,
-            "dwell_seconds": max(time.time() - started, 0) if started else None,
-            "reached": level >= max_level,
-            # 预计满档：当前档剩余驻留 + 其后各档时长。
-            "eta_full_at": (
-                None
-                if level >= max_level or not started
-                else time.time()
-                + max(need_hours * 3600 - (time.time() - started), 0)
-                + sum(
-                    float(stage_hours[min(i, len(stage_hours) - 1)])
-                    for i in range(level + 1, max_level)
-                )
-                * 3600
-            ),
-        }
-    return {"defaults": defaults, "ladder": {"stage_hours": stage_hours,
-                                             "min_success": min_success},
+        state["target_limits"] = warmup_limits(state["config"], progress=1.0)
+    return {"defaults": defaults,
             "ban_age": await _ban_age_distribution(storage), **overview}
 
 
 @router.put("/antigravity/warmup/defaults")
 async def save_warmup_defaults(
-    config: dict[str, int] = Body(...),
+    config: dict[str, float] = Body(...),
     _token: str = Depends(verify_panel_token),
 ):
     storage = await get_storage_adapter()
@@ -227,21 +191,6 @@ async def batch_warmup_action(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"results": results}
-
-
-@router.put("/antigravity/warmup/ip-groups/{ip_key}")
-async def save_warmup_ip_group(
-    ip_key: str,
-    config: dict[str, int] = Body(...),
-    _token: str = Depends(verify_panel_token),
-):
-    storage = await get_storage_adapter()
-    try:
-        return await storage._backend.set_antigravity_warmup_ip_config(
-            ip_key, _validated_config(config)
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/antigravity/warmup/{filename}")

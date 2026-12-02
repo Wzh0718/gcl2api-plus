@@ -81,28 +81,27 @@ def test_missing_account_makes_batch_atomic(client):
     assert response.json()["results"]["a.json"]["state"]["status"] == "off"
 
 
-def test_defaults_apply_to_new_warmup_and_list_groups(client):
+def test_defaults_apply_and_ip_group_endpoint_removed(client):
     saved = client.put(
         "/antigravity/warmup/defaults",
-        json={"success_threshold": 5, "window_seconds": 600},
+        json={"observation_days": 5.5},
     )
     assert saved.status_code == 200
-    assert saved.json()["defaults"]["success_threshold"] == 5
+    assert saved.json()["defaults"]["observation_days"] == 5.5
 
     started = client.post("/antigravity/warmup/a.json", json={"action": "start"})
-    assert started.json()["state"]["config"]["success_threshold"] == 5
+    assert started.json()["state"]["config"]["observation_days"] == 5.5
 
     group = client.put(
         "/antigravity/warmup/ip-groups/node:1",
         json={"ip_target_concurrency": 3, "ip_initial_concurrency": 1},
     )
-    assert group.status_code == 200
-    assert group.json()["limits"]["ip_concurrency"] == 1
+    assert group.status_code == 404
 
     listed = client.get("/antigravity/warmup")
     assert listed.status_code == 200
     assert listed.json()["accounts"]["a.json"]["status"] == "warming"
-    assert listed.json()["ip_groups"]["node:1"]["config"]["ip_target_concurrency"] == 3
+    assert "ip_groups" not in listed.json()
 
 
 def test_invalid_action_and_config_are_rejected(client):

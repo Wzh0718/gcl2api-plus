@@ -1,20 +1,12 @@
-"""新号养号：导入即强制 L0 + 小时请求预算。
-
-对应 2026-12-01 生产事故（`reports/tos-403-vs-callcount-2026-12-01.md`）：
-12-01 那批号导入 3 分钟后以 242 次/小时满载，51 分钟后整批 403 TOS，
-而活下来的 11-20 批 16/17 个号都进过养号梯子。
-"""
+"""Legacy budget compatibility and new-account observation defaults."""
 
 from __future__ import annotations
 
-import time
 
 import pytest
 
 from src.antigravity_dynamic_warmup import (
-    NEW_ACCOUNT_WARMUP_CONFIG,
     normalize_warmup_config,
-    warmup_hourly_cap,
     warmup_limits,
 )
 from src.antigravity_warmup_budget import peek, reserve
@@ -41,9 +33,8 @@ async def test_new_credential_is_force_enrolled_into_warmup(tmp_path, monkeypatc
     assert state["status"] == "warming"
     assert state["level"] == 0
     assert state["selectable"] is True
-    assert state["config"]["hourly_cap"] == NEW_ACCOUNT_WARMUP_CONFIG["hourly_cap"]
-    assert state["config"]["ramp_hours"] == NEW_ACCOUNT_WARMUP_CONFIG["ramp_hours"]
-    assert state["limits"]["hourly_cap"] > 0
+    assert state["config"]["observation_days"] == 3
+    assert "hourly_cap" not in state["limits"]
     # 首档并发 1；发起间隔按导入配置压到 30s。
     assert state["limits"]["account_concurrency"] == 1
     assert state["limits"]["account_interval"] == pytest.approx(30.0)
@@ -62,29 +53,11 @@ async def test_re_storing_existing_credential_does_not_reset_warmup(tmp_path, mo
     assert state["status"] == "active"
 
 
-def test_hourly_cap_only_applies_inside_the_ramp_window():
-    config = normalize_warmup_config({"hourly_cap": 60, "ramp_hours": 24, "max_level": 3})
-    created = 1_000_000.0
-
-    # 导入 1 小时：L0 拿满 60 次/小时。
-    assert warmup_hourly_cap(config, 0, created, now=created + 3600) == 60
-    # 逐档放宽，但仍在约束内。
-    assert warmup_hourly_cap(config, 1, created, now=created + 3600) == 40
-    assert warmup_hourly_cap(config, 2, created, now=created + 3600) == 20
-    # 满档不再限流。
-    assert warmup_hourly_cap(config, 3, created, now=created + 3600) == 0
-    # 过了 ramp 窗口，即使还在 L0 也解除（老号不能被永久限速）。
-    assert warmup_hourly_cap(config, 0, created, now=created + 25 * 3600) == 0
-    # 关掉预算。
-    assert warmup_hourly_cap(
-        normalize_warmup_config({"hourly_cap": 0}), 0, created, now=created + 60
-    ) == 0
-
-
-def test_warmup_limits_expose_the_budget_knobs():
-    limits = warmup_limits(normalize_warmup_config({"hourly_cap": 45, "ramp_hours": 12}), 0)
-    assert limits["hourly_cap"] == 45
-    assert limits["ramp_hours"] == 12
+def test_old_budget_and_ip_config_are_ignored():
+    config = normalize_warmup_config({"hourly_cap": 1, "ramp_hours": 24,
+                                      "ip_initial_concurrency": "invalid"})
+    assert "hourly_cap" not in config and "ip_initial_concurrency" not in config
+    assert warmup_limits(config)["observation_days"] == 3
 
 
 @pytest.mark.asyncio
@@ -116,8 +89,8 @@ async def test_budget_reserve_blocks_over_cap_and_resets_next_hour(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_warmup_slot_refuses_when_hourly_budget_is_spent(tmp_path, monkeypatch):
-    """预算用尽时本轮直接换号，而不是把请求打到上游。"""
+async def test_warmup_slot_ignores_legacy_hourly_budget(tmp_path, monkeypatch):
+    """旧小时预算不再影响新的账号观察调度。"""
     monkeypatch.setenv("ANTIGRAVITY_WARMUP_BUDGET_BACKEND", "memory")
     from src import antigravity_dynamic_warmup as warmup
 
@@ -136,17 +109,19 @@ async def test_warmup_slot_refuses_when_hourly_budget_is_spent(tmp_path, monkeyp
     monkeypatch.setattr(warmup, "get_storage_adapter", lambda: _await(_Adapter()))
 
     state = await manager.get_antigravity_warmup("a.json")
-    cap = state["limits"]["hourly_cap"]
+    cap = 1
 
     first = await warmup.acquire_dynamic_warmup_slot("a.json")
     assert first["acquired"] is True
 
+    await warmup.release_dynamic_warmup_slot("a.json")
+    await manager.set_antigravity_warmup(["a.json"], "restart", {"account_initial_interval_ms": 0, "account_target_interval_ms": 0})
     for _ in range(cap):
         await reserve("a.json", cap)
 
     blocked = await warmup.acquire_dynamic_warmup_slot("a.json")
-    assert blocked["acquired"] is False
-    assert blocked["reason"] == "hourly_cap"
+    assert blocked["acquired"] is True
+    await warmup.release_dynamic_warmup_slot("a.json")
 
 
 async def _await(value):
@@ -192,26 +167,21 @@ async def test_concurrent_reserve_never_exceeds_cap(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_warmup_allows_now_flags_spent_hourly_budget(tmp_path, monkeypatch):
-    """换号预检必须只看不发：预算满时返回 hourly_cap，且不额外计数。"""
-    monkeypatch.setenv("ANTIGRAVITY_WARMUP_BUDGET_BACKEND", "memory")
+async def test_warmup_preflight_checks_interval_after_completion(tmp_path, monkeypatch):
     from src import antigravity_dynamic_warmup as warmup
-
     manager = await _make_manager(tmp_path, monkeypatch)
     await manager.store_credential("a.json", {"access_token": "t"}, mode="antigravity")
+    await manager.set_antigravity_warmup(["a.json"], "complete")
 
-    class _Adapter:
+    class Adapter:
         _backend = manager
 
-    monkeypatch.setattr(warmup, "get_storage_adapter", lambda: _await(_Adapter()))
-
-    state = await manager.get_antigravity_warmup("a.json")
-    cap = state["limits"]["hourly_cap"]
+    monkeypatch.setattr(warmup, "get_storage_adapter", lambda: _await(Adapter()))
     assert await warmup.warmup_allows_now("a.json") == (True, "")
-
-    for _ in range(cap):
-        assert (await reserve("a.json", cap))["allowed"] is True
-
-    assert await warmup.warmup_allows_now("a.json") == (False, "hourly_cap")
-    # 预检不消耗额度。
-    assert await peek("a.json", cap) == cap
+    first = await warmup.acquire_dynamic_warmup_slot("a.json")
+    assert first["acquired"]
+    await warmup.release_dynamic_warmup_slot("a.json")
+    assert await warmup.warmup_allows_now("a.json") == (False, "account_interval")
+    await manager.set_antigravity_warmup(["a.json"], "cancel")
+    assert await warmup.warmup_allows_now("a.json") == (True, "")
+    await manager.close()
