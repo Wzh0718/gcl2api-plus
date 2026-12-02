@@ -10,6 +10,9 @@ if TYPE_CHECKING:
 
 DEFAULT_STATUS_CODES = (429, 502, 503)
 
+# 单次换号最多扫描多少个候选；防止全池都不可用时长时间占用请求。
+_MAX_ALTERNATE_SCAN = 8
+
 
 def parse_status_codes(value: object) -> list[int]:
     """校验并去重面板配置；显式空列表表示停用。
@@ -104,6 +107,24 @@ def _account_email(data: dict[str, Any]) -> str:
     return str(data.get("user_email") or data.get("email") or "").strip().casefold()
 
 
+async def _warmup_reject_reason(name: str, mode: str) -> str:
+    """候选账号的养号预检；返回空串表示当前可以发送。
+
+    换号只应落在真正能发出去的账号上。养号小时预算已满的 warming 号
+    如果被选中，会在准入处被拒、整次请求直接透传上游 503
+    （2026-12-02 生产：候选 68a77ecc 计数 515/60 而真实只发了 4 次）。
+    """
+    if mode != "antigravity":
+        return ""
+    try:
+        from src.antigravity_dynamic_warmup import warmup_allows_now
+
+        allowed, reason = await warmup_allows_now(name)
+    except Exception:  # noqa: BLE001 - 预检失败不阻断换号
+        return ""
+    return "" if allowed else (reason or "warmup_unavailable")
+
+
 async def alternate_account(
     manager: CredentialManager,
     mode: str,
@@ -111,8 +132,13 @@ async def alternate_account(
     current: str,
     credential: dict[str, Any],
     delay: float,
+    *,
+    reason_out: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, Any]] | None:
     """从同一模型的可用池选择不同账号；无备选时保留原上游错误。
+
+    候选会在养号预检处被过滤：小时预算已满或不可选的账号直接跳过，
+    继续找下一个，而不是选中后到准入处才失败。
 
     Args:
         manager: 当前通道的凭证管理器。
@@ -121,6 +147,7 @@ async def alternate_account(
         current: 失败的凭证标识。
         credential: 失败账号的信息，用于排除同一邮箱的别名。
         delay: 选中备选账号后的重试间隔（秒）。
+        reason_out: 可选输出；候选被跳过时写入原因，供面板展示。
 
     Returns:
         可用备选凭证，无备选时返回 None。
@@ -128,7 +155,9 @@ async def alternate_account(
     excluded = {current}
     email = _account_email(credential)
     token = credential.get("access_token") or credential.get("token")
-    while True:
+    scanned = 0
+    while scanned < _MAX_ALTERNATE_SCAN:
+        scanned += 1
         candidate = await manager.get_valid_credential(
             mode=mode, model_name=model, exclude_filenames=excluded.copy()
         )
@@ -147,5 +176,12 @@ async def alternate_account(
         ):
             excluded.add(name)
             continue
+        reject_reason = await _warmup_reject_reason(name, mode)
+        if reject_reason:
+            if reason_out is not None:
+                reason_out["reason"] = reject_reason
+            excluded.add(name)
+            continue
         await asyncio.sleep(delay)
         return candidate
+    return None

@@ -267,6 +267,40 @@ async def acquire_dynamic_warmup_slot(credential_name: str) -> dict[str, Any]:
     return result
 
 
+async def warmup_allows_now(credential_name: str) -> tuple[bool, str]:
+    """只读预检：该账号此刻能否再发一次上游请求。
+
+    与 ``acquire_dynamic_warmup_slot`` 的判断顺序一致（状态 → 可选性 →
+    小时预算），但不占租约、不消耗预算。换号阶段先用它过滤候选，避免
+    选中一个注定在准入处被拒的 warming 账号。
+
+    Returns:
+        ``(allowed, reason)``；不可用时 reason 为 ``hourly_cap`` 或养号状态。
+    """
+    if not credential_name:
+        return True, ""
+    storage = await get_storage_adapter()
+    state = await storage._backend.get_antigravity_warmup(credential_name)
+    status = state["status"]
+    if status in {"off", "active", "cancelled"}:
+        return True, ""
+    if not state["selectable"]:
+        return False, status
+    limits = state.get("limits") or {}
+    cap = warmup_hourly_cap(
+        limits,
+        int(state.get("level") or 0),
+        float(state.get("created_at") or 0),
+    )
+    if cap > 0:
+        from src.antigravity_warmup_budget import peek
+
+        used = await peek(credential_name, cap)
+        if used >= cap:
+            return False, "hourly_cap"
+    return True, ""
+
+
 def note_dynamic_warmup_outcome(credential_name: str, outcome: str) -> None:
     if credential_name and _WARMUP_LEASE.get() is not None:
         _WARMUP_OUTCOME.set(outcome)

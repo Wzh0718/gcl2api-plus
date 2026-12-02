@@ -102,6 +102,24 @@ def _reset_memory_for_tests() -> None:
     _backend_logged = ""
 
 
+# 只有「额度未满」时才 INCR；被拒绝的选号尝试一律不计数。
+# 旧实现先 INCR 再比较，换号自旋会把计数推到真实用量的几十倍，
+# 使一个当小时只发过 4 次的 warming 账号被判 500+/60 并锁死整小时
+# （2026-12-02 生产：68a77ecc 真实 4 次、计数 515）。
+_RESERVE_LUA = """
+local used = tonumber(redis.call('GET', KEYS[1]) or '0')
+local cap = tonumber(ARGV[1])
+if used >= cap then
+  return {0, used}
+end
+used = redis.call('INCR', KEYS[1])
+if used == 1 then
+  redis.call('EXPIRE', KEYS[1], ARGV[2])
+end
+return {1, used}
+"""
+
+
 async def reserve(
     credential_name: str,
     cap: int,
@@ -112,6 +130,7 @@ async def reserve(
 
     返回 ``{"allowed": bool, "used": int, "cap": int, "retry_after": float}``；
     ``cap <= 0`` 表示不限制（已过养号期或未配置）。
+    超额时 ``used`` 是已用量，本次尝试不计数。
     """
     if not credential_name or cap <= 0:
         return {"allowed": True, "used": 0, "cap": 0, "retry_after": 0.0}
@@ -124,16 +143,13 @@ async def reserve(
     client = await _client()
     if client is not None:
         try:
-            async with client.pipeline(transaction=True) as pipe:
-                pipe.incr(key)
-                pipe.expire(key, 3700)
-                used, _ = await pipe.execute()
+            allowed, used = await client.eval(_RESERVE_LUA, 1, key, cap, 3700)
             used = int(used)
             return {
-                "allowed": used <= cap,
+                "allowed": bool(int(allowed)),
                 "used": used,
                 "cap": int(cap),
-                "retry_after": 0.0 if used <= cap else retry_after,
+                "retry_after": 0.0 if int(allowed) else retry_after,
             }
         except Exception as exc:  # noqa: BLE001
             global _redis_unavailable_until
@@ -145,14 +161,55 @@ async def reserve(
         if _memory_bucket != bucket:
             _memory.clear()
             _memory_bucket = bucket
-        used = _memory.get(credential_name, 0) + 1
+        used = _memory.get(credential_name, 0)
+        if used >= cap:
+            return {
+                "allowed": False,
+                "used": used,
+                "cap": int(cap),
+                "retry_after": retry_after,
+            }
+        used += 1
         _memory[credential_name] = used
     return {
-        "allowed": used <= cap,
+        "allowed": True,
         "used": used,
         "cap": int(cap),
-        "retry_after": 0.0 if used <= cap else retry_after,
+        "retry_after": 0.0,
     }
 
 
-__all__ = ["reserve"]
+async def peek(
+    credential_name: str,
+    cap: int,
+    *,
+    now: Optional[float] = None,
+) -> int:
+    """只读当前桶已用次数，不占用额度。
+
+    供换号阶段做「这个候选还有没有预算」的预检，避免选中一个必然
+    在准入处被拒的账号。
+    """
+    if not credential_name or cap <= 0:
+        return 0
+    ts = time.time() if now is None else float(now)
+    bucket = int(ts // 3600)
+    key = f"{_KEY_PREFIX}:{bucket}:{credential_name}"
+
+    client = await _client()
+    if client is not None:
+        try:
+            value = await client.get(key)
+            return int(value or 0)
+        except Exception as exc:  # noqa: BLE001
+            global _redis_unavailable_until
+            _redis_unavailable_until = time.monotonic() + _REDIS_ERROR_BACKOFF_SECONDS
+            log.warning(f"[WARMUP BUDGET] Redis 读取失败，本小时降级进程内: {type(exc).__name__}: {exc}")
+
+    async with _get_lock():
+        if _memory_bucket != bucket:
+            return 0
+        return int(_memory.get(credential_name, 0))
+
+
+__all__ = ["peek", "reserve"]
