@@ -15,6 +15,8 @@ class ClaudeRoute:
     credential_name: str | None
     prompt_fusion_mode: str = "inherit"
     allowed_model: str = ""
+    # 已解析的最终策略（auto/lowest/off），不再保留 inherit
+    thinking_policy: str = "auto"
 
 
 _route: ContextVar[ClaudeRoute | None] = ContextVar('claude_account_route', default=None)
@@ -40,6 +42,12 @@ def key_allowed_model() -> str:
     return route.allowed_model if route else ''
 
 
+def key_thinking_policy() -> str:
+    """当前请求的最终思考策略（密钥覆盖 > 全局默认）。"""
+    route = _route.get()
+    return route.thinking_policy if route else 'auto'
+
+
 def _check_model(route, model):
     if route and route.allowed_model and model != route.allowed_model:
         from fastapi import HTTPException
@@ -63,7 +71,25 @@ async def _load_route(api_key_id, model):
         if record is None:
             raise HTTPException(503, '调用方密钥路由配置不可用')
         credential = record.get('claude_credential_name') or None
-    return ClaudeRoute(api_key_id, credential, record.get('prompt_fusion_mode', 'inherit'), record.get('allowed_model') or '')
+    return ClaudeRoute(
+        api_key_id,
+        credential,
+        record.get('prompt_fusion_mode', 'inherit'),
+        record.get('allowed_model') or '',
+        await _resolve_thinking_policy(record.get('thinking_policy')),
+    )
+
+
+async def _resolve_thinking_policy(key_value):
+    """密钥级 inherit（或未设置）回落到全局配置。"""
+    from src.thinking_policy import KEY_THINKING_POLICIES, normalize_policy
+    if key_value in ('auto', 'lowest', 'off'):
+        return key_value
+    # 非法/未知的旧值同样按 inherit 处理，不让脏数据阻断请求
+    if key_value not in KEY_THINKING_POLICIES:
+        key_value = 'inherit'
+    from config import get_model_thinking_policy
+    return normalize_policy(await get_model_thinking_policy())
 
 
 @asynccontextmanager

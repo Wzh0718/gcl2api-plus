@@ -86,6 +86,13 @@ SET @ddl3 = (SELECT IF(
   'ALTER TABLE antigravity_account_health ADD COLUMN first_403_at DOUBLE NULL',
   'DO 0'));
 PREPARE stmt3 FROM @ddl3; EXECUTE stmt3; DEALLOCATE PREPARE stmt3;
+SET @ddl4 = (SELECT IF(
+  (SELECT COUNT(*) FROM information_schema.columns
+   WHERE table_schema = DATABASE() AND table_name = 'api_keys'
+     AND column_name = 'thinking_policy') = 0,
+  'ALTER TABLE api_keys ADD COLUMN thinking_policy LONGTEXT NOT NULL DEFAULT (''inherit'')',
+  'DO 0'));
+PREPARE stmt4 FROM @ddl4; EXECUTE stmt4; DEALLOCATE PREPARE stmt4;
 """
 
 class MySQLManager(SQLiteManager):

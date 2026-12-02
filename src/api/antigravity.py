@@ -549,7 +549,14 @@ async def wrap_cli_request(
         if isinstance(gen_cfg, dict):
             gen_cfg.setdefault("maxOutputTokens", info.get("max_output_tokens") or 65536)
             budget = info.get("thinking_budget")
-            if info.get("supports_thinking") and budget is not None:
+            # 思考策略不是 auto 时，normalize 阶段已经按策略写好/清除了
+            # thinkingConfig，这里不能再按目录默认值补回来。
+            from src.claude_routing import key_thinking_policy
+            if (
+                key_thinking_policy() == "auto"
+                and info.get("supports_thinking")
+                and budget is not None
+            ):
                 gen_cfg.setdefault(
                     "thinkingConfig",
                     {"includeThoughts": True, "thinkingBudget": budget},
@@ -874,6 +881,11 @@ def _image_capacity_retry_delay_seconds(response: Any) -> float:
                 IMAGE_CAPACITY_MAX_RETRY_DELAY_SECONDS,
             )
     return IMAGE_CAPACITY_DEFAULT_RETRY_DELAY_SECONDS
+
+
+# 换号候选在本地准入被拒（养号预算/槽位）后，最多再补选几个候选。
+# 超过这个数就直接透传上游错误，避免把一次请求拖成几十秒的自旋。
+_MAX_ALTERNATE_RESELECTS = 2
 
 
 def _should_retry_same_account(
@@ -1669,21 +1681,29 @@ async def _stream_request_inner(
         auth_headers["Authorization"] = f"Bearer {new_access_token}"
         return True
 
+    # 最近一次 apply_cred_result 拒绝候选的原因，写入换号摘要供面板展示。
+    apply_failure: Dict[str, str] = {"reason": ""}
+    # 最近一次换号扫描的跳过原因（养号预算等），候选为 None 时写进摘要。
+    alternate_skip: Dict[str, str] = {}
+
     async def apply_cred_result(
         cred_result: Tuple[str, Dict[str, Any]], *, rebuild_payload: bool = True
     ) -> bool:
         nonlocal current_file, credential_data, access_token, project_id, auth_headers, final_payload, proxy_url, request_id
         new_file, new_data = cred_result
+        apply_failure["reason"] = ""
         if new_file in rate_limited_credentials and not image_request:
             log.warning(
                 f"[ANTIGRAVITY STREAM] 备选账号已被本请求标记限流，跳过: {new_file}"
             )
+            apply_failure["reason"] = "rate_limited"
             return False
         new_access_token = new_data.get("access_token") or new_data.get("token")
         if not new_access_token:
             log.warning(
                 f"[ANTIGRAVITY STREAM] 备选账号没有 access_token，无法发送: {new_file}"
             )
+            apply_failure["reason"] = "no_token"
             return False
         new_project_id = str(new_data.get("project_id") or "").strip()
         if not new_project_id:
@@ -1697,6 +1717,7 @@ async def _stream_request_inner(
                     f"[ANTIGRAVITY STREAM] 备选账号缺少 project_id 且补齐失败，"
                     f"未发送: {new_file}"
                 )
+                apply_failure["reason"] = "no_project"
                 return False
         if rebuild_payload:
             new_payload, new_request_id = await wrap_cli_request(
@@ -1722,6 +1743,7 @@ async def _stream_request_inner(
 
     retry_trace = None
     used_alternate = False
+    alternate_reselects = 0  # 候选在本地准入被拒后已补选次数
     sent_attempts = 0
     attempt = 0
     capacity_retry_used = False  # 容量型 503 的一次原号重试已用掉（每请求一次）
@@ -1986,22 +2008,32 @@ async def _stream_request_inner(
                                     current_file, final_payload.get("model") or model_name,
                                     chunk, response_elapsed,
                                 )
+                                alternate_skip.clear()
                                 try:
                                     candidate = await alternate_account(
                                         credential_manager, "antigravity", model_name, current_file,
                                         credential_data, retry_interval,
+                                        reason_out=alternate_skip,
                                     )
                                 except Exception:
                                     if not capacity_error:
                                         raise
                                     candidate = None
                                 else:
-                                    retry_trace.selected(candidate[0] if candidate else None, model_name)
+                                    retry_trace.selected(
+                                        candidate[0] if candidate else None,
+                                        model_name,
+                                        reason="" if candidate else alternate_skip.get("reason", ""),
+                                    )
                                 if candidate and await apply_cred_result(candidate):
                                     used_alternate = True
                                     max_retries = attempt + 1
                                     alternate_ready = True
                                     break
+                                if candidate and retry_trace is not None:
+                                    retry_trace.not_sent_reason(
+                                        apply_failure.get("reason") or "not_sendable"
+                                    )
 
                         # 只有「模型级容量」这一类允许原号再试一次：
                         # 不写 model_cooldowns（cooldown_until 保持 None）、不 sleep，
@@ -2276,6 +2308,42 @@ async def _stream_request_inner(
                 await release_dynamic_warmup_slot(slot_holder)
             await record_local_capture(slot_holder, model_name, reason=exc.rate_limit.reason)
             rate_limited_credentials.add(slot_holder)
+            local_reason = str(getattr(exc.rate_limit, "reason", "") or "")
+            if (
+                used_alternate
+                and local_reason in ("warmup_capacity", "account_usage_limit")
+                and alternate_reselects < _MAX_ALTERNATE_RESELECTS
+                and retry_config["retry_enabled"]
+            ):
+                # 换号选中的候选在本地准入被拒（养号小时预算/槽位）：
+                # 换下一个候选，而不是把上游 503 原样透传给客户端。
+                alternate_reselects += 1
+                alternate_skip.clear()
+                try:
+                    candidate = await alternate_account(
+                        credential_manager, "antigravity", model_name, slot_holder,
+                        credential_data, retry_interval,
+                        reason_out=alternate_skip,
+                    )
+                except Exception:
+                    candidate = None
+                if candidate:
+                    if retry_trace is not None:
+                        retry_trace.selected(candidate[0], model_name, reason=local_reason)
+                    if await apply_cred_result(candidate):
+                        max_retries = attempt + 1
+                        attempt += 1
+                        continue
+                    if retry_trace is not None:
+                        retry_trace.not_sent_reason(
+                            apply_failure.get("reason") or "not_sendable"
+                        )
+                elif retry_trace is not None:
+                    # 已经选过一次候选（只是没发出去），这里只补原因，
+                    # 不能把状态退回 no_candidate。
+                    retry_trace.not_sent_reason(
+                        alternate_skip.get("reason") or local_reason
+                    )
             if not used_alternate and exc.rate_limit.reason == "account_usage_limit":
                 # A locally rejected candidate consumed no upstream attempt.
                 if await refresh_credential_fast():
@@ -3135,21 +3203,29 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
         auth_headers["Authorization"] = f"Bearer {new_access_token}"
         return True
 
+    # 最近一次 apply_cred_result 拒绝候选的原因，写入换号摘要供面板展示。
+    apply_failure: Dict[str, str] = {"reason": ""}
+    # 最近一次换号扫描的跳过原因（养号预算等），候选为 None 时写进摘要。
+    alternate_skip: Dict[str, str] = {}
+
     async def apply_cred_result(
         cred_result: Tuple[str, Dict[str, Any]], *, rebuild_payload: bool = True
     ) -> bool:
         nonlocal current_file, credential_data, access_token, project_id, auth_headers, final_payload, proxy_url, request_id
         new_file, new_data = cred_result
+        apply_failure["reason"] = ""
         if new_file in rate_limited_credentials:
             log.warning(
                 f"[ANTIGRAVITY] 备选账号已被本请求标记限流，跳过: {new_file}"
             )
+            apply_failure["reason"] = "rate_limited"
             return False
         new_access_token = new_data.get("access_token") or new_data.get("token")
         if not new_access_token:
             log.warning(
                 f"[ANTIGRAVITY] 备选账号没有 access_token，无法发送: {new_file}"
             )
+            apply_failure["reason"] = "no_token"
             return False
         new_project_id = str(new_data.get("project_id") or "").strip()
         if not new_project_id:
@@ -3161,6 +3237,7 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
                 log.warning(
                     f"[ANTIGRAVITY] 备选账号缺少 project_id 且补齐失败，未发送: {new_file}"
                 )
+                apply_failure["reason"] = "no_project"
                 return False
         if rebuild_payload:
             new_payload, new_request_id = await wrap_cli_request(
@@ -3182,6 +3259,7 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
 
     retry_trace = None
     used_alternate = False
+    alternate_reselects = 0  # 候选在本地准入被拒后已补选次数
     sent_attempts = 0
     attempt = 0
     capacity_retry_used = False  # 容量型 503 的一次原号重试已用掉
@@ -3472,22 +3550,32 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
                                 current_file, final_payload.get("model") or model_name,
                                 last_error_response, upstream_elapsed,
                             )
+                            alternate_skip.clear()
                             try:
                                 candidate = await alternate_account(
                                     credential_manager, "antigravity", model_name, current_file,
                                     credential_data, retry_interval,
+                                    reason_out=alternate_skip,
                                 )
                             except Exception:
                                 if not capacity_error:
                                     raise
                                 candidate = None
                             else:
-                                retry_trace.selected(candidate[0] if candidate else None, model_name)
+                                retry_trace.selected(
+                                    candidate[0] if candidate else None,
+                                    model_name,
+                                    reason="" if candidate else alternate_skip.get("reason", ""),
+                                )
                             if candidate and await apply_cred_result(candidate):
                                 used_alternate = True
                                 max_retries = attempt + 1
                                 attempt += 1
                                 continue
+                            if candidate and retry_trace is not None:
+                                retry_trace.not_sent_reason(
+                                    apply_failure.get("reason") or "not_sendable"
+                                )
 
                     # 只有「模型级容量」这一类允许原号再试一次：
                     # 不写 model_cooldowns（cooldown_until 保持 None）、不 sleep，
@@ -3659,6 +3747,42 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
                 await release_dynamic_warmup_slot(slot_holder)
             await record_local_capture(slot_holder, model_name, reason=exc.rate_limit.reason)
             rate_limited_credentials.add(slot_holder)
+            local_reason = str(getattr(exc.rate_limit, "reason", "") or "")
+            if (
+                used_alternate
+                and local_reason in ("warmup_capacity", "account_usage_limit")
+                and alternate_reselects < _MAX_ALTERNATE_RESELECTS
+                and retry_config["retry_enabled"]
+            ):
+                # 换号选中的候选在本地准入被拒（养号小时预算/槽位）：
+                # 换下一个候选，而不是把上游 503 原样透传给客户端。
+                alternate_reselects += 1
+                alternate_skip.clear()
+                try:
+                    candidate = await alternate_account(
+                        credential_manager, "antigravity", model_name, slot_holder,
+                        credential_data, retry_interval,
+                        reason_out=alternate_skip,
+                    )
+                except Exception:
+                    candidate = None
+                if candidate:
+                    if retry_trace is not None:
+                        retry_trace.selected(candidate[0], model_name, reason=local_reason)
+                    if await apply_cred_result(candidate):
+                        max_retries = attempt + 1
+                        attempt += 1
+                        continue
+                    if retry_trace is not None:
+                        retry_trace.not_sent_reason(
+                            apply_failure.get("reason") or "not_sendable"
+                        )
+                elif retry_trace is not None:
+                    # 已经选过一次候选（只是没发出去），这里只补原因，
+                    # 不能把状态退回 no_candidate。
+                    retry_trace.not_sent_reason(
+                        alternate_skip.get("reason") or local_reason
+                    )
             if not used_alternate and exc.rate_limit.reason == "account_usage_limit":
                 # A locally rejected candidate consumed no upstream attempt.
                 if await refresh_credential_fast():

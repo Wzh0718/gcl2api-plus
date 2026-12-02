@@ -14,6 +14,7 @@ class TextRetryTrace:
         self, account: str, model: str, response: Response, elapsed: float
     ) -> None:
         self.state = "selection_failed"
+        self.reason = ""
         self.attempts = [self._account(account, model)]
         self.started: float | None = None
         self.respond(response.status_code, elapsed, response)
@@ -22,18 +23,34 @@ class TextRetryTrace:
     def _account(account: str, model: str) -> dict[str, Any]:
         return {"credential_name": os.path.basename(account), "model": model}
 
-    def selected(self, account: str | None, model: str) -> None:
+    def selected(
+        self, account: str | None, model: str, *, reason: str = ""
+    ) -> None:
         """记录候选名；未选到账号时不创建第二次尝试。
 
         Args:
             account: 备选凭证名，不包含认证数据。
             model: 为该备选账号请求的模型。
+            reason: 候选未发送的原因（hourly_cap/no_project/no_token 等）。
         """
         if account is None:
             self.state = "no_candidate"
+            self.reason = reason or self.reason
         else:
             self.state = "not_sent"
-            self.attempts.append(self._account(account, model))
+            attempt = self._account(account, model)
+            if reason:
+                attempt["reason"] = reason
+            self.attempts.append(attempt)
+
+    def not_sent_reason(self, reason: str) -> None:
+        """候选已登记但最终没有发出时，补记原因（不新增尝试）。"""
+        if not reason or not self.attempts:
+            return
+        attempt = self.attempts[-1]
+        if "status_code" not in attempt:
+            attempt["reason"] = reason
+            self.reason = reason
 
     def sending(self, account: str, model: str, *, same_account: bool = False) -> None:
         """只在准入完成、开始调用上游传输时登记实际尝试。
@@ -81,4 +98,7 @@ class TextRetryTrace:
         attempts = [dict(attempt) for attempt in self.attempts]
         if self.started is not None and "elapsed_ms" not in attempts[-1]:
             attempts[-1]["elapsed_ms"] = round((time.monotonic() - self.started) * 1000)
-        return {"state": self.state, "attempts": attempts}
+        snapshot: dict[str, Any] = {"state": self.state, "attempts": attempts}
+        if self.reason:
+            snapshot["reason"] = self.reason
+        return snapshot

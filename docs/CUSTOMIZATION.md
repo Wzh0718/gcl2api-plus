@@ -329,6 +329,7 @@ Redis 侧状态自愈，没有额外清理任务：
 | `STREAM_IDLE_TIMEOUT` ★ | 上游流式空闲超时（秒），超时主动断开防僵尸流；`0` 禁用 | `300` |
 | `COMPATIBILITY_MODE` | 兼容模式：system 消息全部转 user，可避免流式空回但可能降低理解 | `false` |
 | `RETURN_THOUGHTS_TO_FRONTEND` | 是否把思维链返回前端，关闭则过滤 | `true` |
+| `MODEL_THINKING_POLICY` | 全局模型思考策略：`auto` 允许按请求开档；`lowest` 不允许提档、压到该模型最低可用档；`off` 优先不思考（2.5 系发 `thinkingBudget=0` 真正关闭，3.x 系思考深度由档位表达无法关闭，退最低档）。密钥级 `thinking_policy` 可单独覆盖 | `auto` |
 | `ANTHROPIC_DEBUG` | Anthropic 协议转换调试日志 | `true` |
 
 Antigravity 文本换号在「调用监控 → 实时」的同一行显示两次上游状态和账号；「查看详情」显示每次的模型、耗时及已知的限流原因和 Retry-After。无需开启正文采集。无备选、选中未发送和已发送但未收到响应分别标识；历史无摘要的记录保持原样。调用数、成功率和费用仍按整次请求计算。

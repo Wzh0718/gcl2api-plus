@@ -17,7 +17,7 @@ from src.antigravity_dynamic_warmup import (
     warmup_hourly_cap,
     warmup_limits,
 )
-from src.antigravity_warmup_budget import reserve
+from src.antigravity_warmup_budget import peek, reserve
 from src.storage.sqlite_manager import SQLiteManager
 
 
@@ -100,7 +100,8 @@ async def test_budget_reserve_blocks_over_cap_and_resets_next_hour(monkeypatch):
 
     exceeded = await reserve("a.json", 3, now=bucket_start + 10)
     assert exceeded["allowed"] is False
-    assert exceeded["used"] == 4
+    # 被拒绝的尝试不消耗额度：旧实现先 INCR 再比较，会把空转次数计进预算。
+    assert exceeded["used"] == 3
     assert exceeded["cap"] == 3
     assert 0 < exceeded["retry_after"] <= 3600
 
@@ -150,3 +151,67 @@ async def test_warmup_slot_refuses_when_hourly_budget_is_spent(tmp_path, monkeyp
 
 async def _await(value):
     return value
+
+
+@pytest.mark.asyncio
+async def test_rejected_reserve_does_not_consume_budget(monkeypatch):
+    """被拒绝的选号尝试不得计数；否则换号自旋会把真实用量 4 次推到 500+。"""
+    monkeypatch.setenv("ANTIGRAVITY_WARMUP_BUDGET_BACKEND", "memory")
+    from src import antigravity_warmup_budget as budget
+
+    budget._reset_memory_for_tests()
+    base = 1_800_000_000.0
+    bucket_start = base - (base % 3600)
+
+    for _ in range(2):
+        assert (await reserve("a.json", 2, now=bucket_start + 1))["allowed"] is True
+
+    for _ in range(20):
+        blocked = await reserve("a.json", 2, now=bucket_start + 2)
+        assert blocked["allowed"] is False
+        assert blocked["used"] == 2
+
+    assert await peek("a.json", 2, now=bucket_start + 3) == 2
+    # 下一个小时重新开始计数。
+    assert await peek("a.json", 2, now=bucket_start + 3601) == 0
+
+
+@pytest.mark.asyncio
+async def test_concurrent_reserve_never_exceeds_cap(monkeypatch):
+    """内存后端也要保证并发下不超发。"""
+    monkeypatch.setenv("ANTIGRAVITY_WARMUP_BUDGET_BACKEND", "memory")
+    import asyncio
+
+    from src import antigravity_warmup_budget as budget
+
+    budget._reset_memory_for_tests()
+    results = await asyncio.gather(
+        *(reserve("a.json", 5) for _ in range(30))
+    )
+    assert sum(1 for item in results if item["allowed"]) == 5
+
+
+@pytest.mark.asyncio
+async def test_warmup_allows_now_flags_spent_hourly_budget(tmp_path, monkeypatch):
+    """换号预检必须只看不发：预算满时返回 hourly_cap，且不额外计数。"""
+    monkeypatch.setenv("ANTIGRAVITY_WARMUP_BUDGET_BACKEND", "memory")
+    from src import antigravity_dynamic_warmup as warmup
+
+    manager = await _make_manager(tmp_path, monkeypatch)
+    await manager.store_credential("a.json", {"access_token": "t"}, mode="antigravity")
+
+    class _Adapter:
+        _backend = manager
+
+    monkeypatch.setattr(warmup, "get_storage_adapter", lambda: _await(_Adapter()))
+
+    state = await manager.get_antigravity_warmup("a.json")
+    cap = state["limits"]["hourly_cap"]
+    assert await warmup.warmup_allows_now("a.json") == (True, "")
+
+    for _ in range(cap):
+        assert (await reserve("a.json", cap))["allowed"] is True
+
+    assert await warmup.warmup_allows_now("a.json") == (False, "hourly_cap")
+    # 预检不消耗额度。
+    assert await peek("a.json", cap) == cap

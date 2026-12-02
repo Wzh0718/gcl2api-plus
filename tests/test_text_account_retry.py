@@ -71,6 +71,8 @@ async def test_request(
         AsyncMock(return_value=recorder),
     )
     monkeypatch.setattr(channel, "record_api_call_error", AsyncMock())
+    # 换号候选的养号预检在测试里默认放行，避免访问真实凭证库。
+    monkeypatch.setattr(text_retry, "_warmup_reject_reason", AsyncMock(return_value=""))
     monkeypatch.setattr(channel, "record_api_call_success", AsyncMock())
     monkeypatch.setattr(utils, "check_should_auto_ban", AsyncMock(return_value=False))
     sent = []

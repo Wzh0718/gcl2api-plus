@@ -2670,6 +2670,11 @@ function apiKeyFusionOptions(selected = 'inherit') {
         `<option value="${value}"${selected === value ? ' selected' : ''}>${label}</option>`).join('');
 }
 
+function apiKeyThinkingOptions(selected = 'inherit') {
+    return [['inherit', '跟随全局策略'], ['auto', '允许思考（按请求）'], ['lowest', '不允许提档 · 最低档'], ['off', '优先不思考']]
+        .map(([value, label]) => `<option value="${value}"${selected === value ? ' selected' : ''}>${label}</option>`).join('');
+}
+
 function apiKeyPolicyModelOptions(selected = '') {
     const models = [...(AppState.apiKeyPolicyModels || [])];
     if (selected && !models.includes(selected)) models.unshift(selected);
@@ -2936,6 +2941,7 @@ function renderApiKeys(items) {
                 <label>到期时间<input data-field="expires_at" type="datetime-local" value="${escapeHtml(apiKeyDateInputValue(item.expires_at))}"></label>
                 <label>绑定账号<select data-field="claude_credential_name"${AppState.apiKeyAccounts === null ? ' disabled' : ''}>${apiKeyAccountOptions(item.claude_credential_name || '')}</select><small>Gemini / Claude 共用此账号；不可用时不自动换号。</small></label>
                 <label>提示词融合<select data-field="prompt_fusion_mode">${apiKeyFusionOptions(item.prompt_fusion_mode || 'inherit')}</select></label>
+                <label>思考策略<select data-field="thinking_policy">${apiKeyThinkingOptions(item.thinking_policy || 'inherit')}</select><small>控制该密钥是否允许提高模型思考等级；不跟随全局时可单独压到最低档或关闭。</small></label>
                 <label>仅允许模型<select data-field="allowed_model"${AppState.apiKeyPolicyModels === null ? ' disabled' : ''}>${apiKeyPolicyModelOptions(item.allowed_model || '')}</select><small>按执行模型限制，不自动降级到其他模型。</small></label>
             </div>
             ${apiKeyLimitEditor(item, '密钥级限流')}
@@ -2992,6 +2998,7 @@ async function createApiKey(event) {
         expires_at: apiKeyExpiryPayload(expiresValue),
         claude_credential_name: document.getElementById('apiKeyCreateClaudeCredential')?.value.trim() || '',
         prompt_fusion_mode: document.getElementById('apiKeyCreateFusionMode')?.value || 'inherit',
+        thinking_policy: document.getElementById('apiKeyCreateThinkingPolicy')?.value || 'inherit',
         allowed_model: document.getElementById('apiKeyCreateAllowedModel')?.value || ''
     };
     const submit = document.querySelector('#apiKeyCreateForm button[type=submit]');
@@ -3166,6 +3173,7 @@ async function saveApiKey(apiKeyId) {
             expires_at: apiKeyExpiryPayload(card.querySelector('[data-field="expires_at"]')?.value || ''),
             claude_credential_name: card.querySelector('[data-field="claude_credential_name"]')?.value.trim() || '',
             prompt_fusion_mode: card.querySelector('[data-field="prompt_fusion_mode"]')?.value || 'inherit',
+            thinking_policy: card.querySelector('[data-field="thinking_policy"]')?.value || 'inherit',
             allowed_model: card.querySelector('[data-field="allowed_model"]')?.value || ''
         }, '密钥设置已保存');
     } catch (error) {
@@ -4757,14 +4765,35 @@ function _cmResultCell(row) {
     return `<td class="cm-result-cell">${chip}${attemptsSup}${verdict}</td>`;
 }
 
+const CM_RETRY_REASON_LABELS = {
+    hourly_cap: '养号小时预算已满',
+    not_selectable: '养号未就绪',
+    warmup_unavailable: '养号不可用',
+    no_project: '缺少 project_id',
+    no_token: '缺少 access_token',
+    rate_limited: '本次请求内已限流',
+    not_sendable: '本地准入被拒',
+};
+
+function _cmRetryReasonText(reason) {
+    if (!reason) return '';
+    return CM_RETRY_REASON_LABELS[reason] || String(reason);
+}
+
 function _cmTextRetryCells(row) {
     const retry = row.request_features?.text_account_retry;
     if (!retry?.attempts?.length) return null;
     const labels = {sent: '换号 1 次', no_candidate: '无备选账号', not_sent: '未发送', selection_failed: '选取账号失败'};
     const label = labels[retry.state] || '未记录';
     const first = retry.attempts[0];
-    const outcome = (attempt, index) => index === 1 && retry.state === 'not_sent' && attempt.kind !== 'same_account'
-        ? '未发送' : attempt.status_code == null ? '未收到响应' : `HTTP ${attempt.status_code}`;
+    const outcome = (attempt, index) => {
+        const reason = _cmRetryReasonText(attempt.reason);
+        if (index === 1 && retry.state === 'not_sent' && attempt.kind !== 'same_account') {
+            return reason ? `未发送（${reason}）` : '未发送';
+        }
+        if (attempt.status_code == null) return reason ? `未收到响应（${reason}）` : '未收到响应';
+        return `HTTP ${attempt.status_code}`;
+    };
     const lines = retry.attempts.map((attempt, index) => {
         const stage = attempt.kind === 'same_account' ? '原号重试' : index ? '备选账号' : '原账号';
         const fields = [stage, _cmMask(attempt.user_email || attempt.credential_name, String)];
@@ -4779,13 +4808,17 @@ function _cmTextRetryCells(row) {
         return fields.join(' · ');
     });
     const statusTexts = retry.attempts.map((attempt, index) =>
-        attempt.status_code == null ? outcome(attempt, index) : String(attempt.status_code));
+        attempt.status_code == null
+            ? (index === 1 && retry.state === 'not_sent' ? '未发送' : '无响应')
+            : String(attempt.status_code));
     const codes = _cmCompactTexts(statusTexts);
     const lastCode = [...retry.attempts].reverse().find(attempt => attempt.status_code != null)?.status_code;
     const tone = lastCode == null ? 'muted' : lastCode < 300 ? 'ok' : lastCode < 500 ? 'warn' : 'fail';
     const chain = `<span class="cm-code cm-code-${tone}">${_cmEscape(codes)}</span>`;
     const outcomes = retry.attempts.map(outcome).join(' → ');
-    const tooltipLines = ['no_candidate', 'selection_failed'].includes(retry.state) ? [label, ...lines] : lines;
+    const stateReason = _cmRetryReasonText(retry.reason);
+    const tooltipLines = ['no_candidate', 'selection_failed'].includes(retry.state)
+        ? [stateReason ? `${label}（${stateReason}）` : label, ...lines] : lines;
     return {
         status: _cmTooltipTrigger(chain, tooltipLines, `${outcomes}，${label}，查看重试详情`, true),
         account: _cmMask(first.user_email || first.credential_name),
@@ -7422,6 +7455,12 @@ function populateConfigForm() {
 
     document.getElementById('compatibilityModeEnabled').checked = Boolean(c.compatibility_mode_enabled);
     document.getElementById('returnThoughtsToFrontend').checked = Boolean(c.return_thoughts_to_frontend !== false);
+    const thinkingPolicyField = document.getElementById('modelThinkingPolicy');
+    if (thinkingPolicyField) {
+        thinkingPolicyField.value = c.model_thinking_policy || 'auto';
+        thinkingPolicyField.disabled = AppState.envLockedFields.has('model_thinking_policy');
+        thinkingPolicyField.classList.toggle('env-locked', thinkingPolicyField.disabled);
+    }
     document.getElementById('antigravitySwitchCredentialEnabled').checked = Boolean(c.antigravity_switch_credential_enabled);
     document.getElementById('antigravity403RecheckEnabled').checked = Boolean(c.antigravity_403_recheck_enabled !== false);
     document.getElementById('sensitiveWordReplaceEnabled').checked = Boolean(c.sensitive_word_replace_enabled);
@@ -7768,6 +7807,7 @@ async function saveConfig() {
             antigravity_relay_hold_seconds: getInt('antigravityRelayHoldSeconds', 60),
             compatibility_mode_enabled: getChecked('compatibilityModeEnabled'),
             return_thoughts_to_frontend: getChecked('returnThoughtsToFrontend'),
+            model_thinking_policy: getValue('modelThinkingPolicy') || 'auto',
             antigravity_switch_credential_enabled: getChecked('antigravitySwitchCredentialEnabled'),
             antigravity_403_recheck_enabled: getChecked('antigravity403RecheckEnabled'),
             antigravity_403_recheck_interval: getInt('antigravity403RecheckInterval', 3600),

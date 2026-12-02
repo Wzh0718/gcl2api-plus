@@ -35,3 +35,12 @@ BEGIN
             ADD COLUMN IF NOT EXISTS first_403_at DOUBLE PRECISION;
     END IF;
 END $$;
+
+-- 密钥思考策略（老库补列）：inherit 表示回落到全局 model_thinking_policy。
+DO $$
+BEGIN
+    IF to_regclass('api_keys') IS NOT NULL THEN
+        ALTER TABLE api_keys
+            ADD COLUMN IF NOT EXISTS thinking_policy TEXT NOT NULL DEFAULT 'inherit';
+    END IF;
+END $$;

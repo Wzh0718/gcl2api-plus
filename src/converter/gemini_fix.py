@@ -605,8 +605,8 @@ def get_base_model_name(model_name: str) -> str:
     # 按照从长到短的顺序排列，避免短后缀先于长后缀被匹配
     suffixes = [
         "-maxthinking", "-nothinking",  # 兼容旧模式
-        "-minimal", "-medium", "-search", "-think",  # 中等长度后缀
-        "-high", "-max", "-low"  # 短后缀
+        "-tiered", "-minimal", "-medium", "-search", "-think",  # 中等长度后缀
+        "-xhigh", "-high", "-max", "-low"  # 短后缀
     ]
     result = model_name
     changed = True
@@ -724,6 +724,8 @@ def is_thinking_model(model_name: str) -> bool:
 #   gemini-3.7-flash: -low/-medium/-high/-tiered（裸名默认 -tiered）
 #   gemini-3.8-flash: -low/-medium/-high/-tiered（裸名默认 -tiered）
 #   gemini-3-flash:   -agent
+#   gemini-4-hydrogen: -low/-medium/-high/-xhigh（另有 -tiered-high/-tiered-xhigh/-sonar；
+#                      目录无裸名，裸名默认映射 -high，对齐 defaultAgentModelId）
 _SPECIAL_TIER_OVERRIDES = {
     # 后端已废弃 gemini-3.1-pro-high，等价能力在 pro-agent
     "gemini-3.1-pro-high": "gemini-pro-agent",
@@ -748,15 +750,35 @@ _FAMILY_TIER_TABLE = {
         "LOW": "-low", "MINIMAL": "-low",
     },
     "gemini-3-flash": {"DEFAULT": "-agent"},
+    # 4 系（生产实抓）：目录只有档位化 ID，裸名必须映射到 defaultAgentModelId；
+    # groupedModels.supportedThinkingLevels = low/medium/high/xhigh。
+    "gemini-4-hydrogen": {
+        "DEFAULT": "-high", "HIGH": "-high", "XHIGH": "-xhigh",
+        "MEDIUM": "-medium", "LOW": "-low", "MINIMAL": "-low",
+        "EXTRA-LOW": "-low",
+    },
+    # 4 系内测模型：上游 only 下发 -disabled 变体，裸名显式落到该 ID，
+    # 让上游返回明确错误而不是在网关侧枚举解析失败。
+    "gemini-4-carbon": {"DEFAULT": "-disabled"},
+    "gemini-4-neon": {"DEFAULT": "-disabled"},
 }
 
 # 上游 exact ID 的档位后缀（长后缀在前，避免 -low 吃掉 -extra-low）
-_UPSTREAM_TIER_SUFFIXES = ("-extra-low", "-tiered", "-medium", "-high", "-low")
+_UPSTREAM_TIER_SUFFIXES = (
+    "-tiered-xhigh", "-tiered-high",
+    "-extra-low", "-tiered", "-medium",
+    "-xhigh", "-high", "-low",
+)
 
 _FEATURE_MODEL_PREFIXES = ("假流式/", "流式抗截断/", "抗截断/")
 
 
-def map_antigravity_gemini_model(model_name: str, thinking_level: Optional[str], thinking_budget: Optional[int]) -> str:
+def map_antigravity_gemini_model(
+    model_name: str,
+    thinking_level: Optional[str],
+    thinking_budget: Optional[int],
+    policy: str = "auto",
+) -> str:
     """
     将客户端请求的 Gemini 模型和思考参数，映射到 Antigravity 后端支持的精确模型 ID。
 
@@ -774,10 +796,19 @@ def map_antigravity_gemini_model(model_name: str, thinking_level: Optional[str],
     else:
         search_stripped = model_lower
 
-    # 1. 显式上游档位后缀 → 原样透传（2.5 系档位在 thinkingConfig 中表达，回基础名）
+    # 1. 显式上游档位后缀
+    #    - auto：原样透传（2.5 系档位在 thinkingConfig 中表达，回基础名）
+    #    - 非 auto（lowest/off）：按策略重选该家族的最低档，压掉客户端的提档请求
     for suffix in _UPSTREAM_TIER_SUFFIXES:
         if search_stripped.endswith(suffix):
             base = search_stripped[: -len(suffix)]
+            if policy != "auto":
+                tiers = _FAMILY_TIER_TABLE.get(base)
+                if tiers is not None:
+                    level = (thinking_level or "").upper() or "MINIMAL"
+                    pick = tiers.get(level) or tiers.get("MINIMAL") or tiers["DEFAULT"]
+                    mapped = f"{base}{pick}"
+                    return _SPECIAL_TIER_OVERRIDES.get(mapped, mapped)
             mapped = base if base.startswith("gemini-2.5") else search_stripped
             return _SPECIAL_TIER_OVERRIDES.get(mapped, mapped)
 
@@ -873,6 +904,16 @@ async def normalize_gemini_request(
             thinking_budget = generation_config.get("thinkingConfig", {}).get("thinkingBudget")
             thinking_level = generation_config.get("thinkingConfig", {}).get("thinkingLevel")
 
+        # 全局/密钥级思考策略：不允许提档时压到最低档，能关就关
+        from src.thinking_policy import apply_policy
+        from src.claude_routing import key_thinking_policy
+        thinking_level, thinking_budget = apply_policy(
+            model, thinking_level, thinking_budget, key_thinking_policy()
+        )
+        # v1internal 只接受 LOW/MEDIUM/HIGH，MINIMAL 是档位表的内部键
+        if thinking_level == "MINIMAL":
+            thinking_level = "LOW"
+
         # 假如 is_thinking_model 为真或者思考预算/等级不为空，设置 thinkingConfig
         if is_thinking_model(model) or thinking_budget is not None or thinking_level is not None:
             # 确保 thinkingConfig 存在
@@ -918,7 +959,16 @@ async def normalize_gemini_request(
                 result_tools.append({"googleSearch": {}})
 
         # 3. 模型名称处理
-        result["model"] = get_base_model_name(model)
+        base_model = get_base_model_name(model)
+        if base_model.startswith("gemini-4-hydrogen"):
+            # 4 系上游只认档位化 ID（没有裸名），思考深度由档位表达；
+            # 同时不能再发 thinkingLevel，避免上游参数冲突。
+            result["model"] = map_antigravity_gemini_model(
+                model, thinking_level, thinking_budget, key_thinking_policy()
+            )
+            generation_config.pop("thinkingConfig", None)
+        else:
+            result["model"] = base_model
 
     elif mode == "antigravity":
 
@@ -951,9 +1001,18 @@ async def normalize_gemini_request(
                 thinking_budget = generation_config.get("thinkingConfig", {}).get("thinkingBudget")
                 thinking_level = generation_config.get("thinkingConfig", {}).get("thinkingLevel")
 
+            # 全局/密钥级思考策略（允许提档 / 最低档 / 不思考）
+            from src.thinking_policy import apply_policy
+            from src.claude_routing import key_thinking_policy
+            thinking_level, thinking_budget = apply_policy(
+                model, thinking_level, thinking_budget, key_thinking_policy()
+            )
+
             # 针对 Gemini 模型：根据思考设置映射至真实的 Antigravity 后端模型 ID
             if "gemini" in model.lower():
-                mapped_model = map_antigravity_gemini_model(model, thinking_level, thinking_budget)
+                mapped_model = map_antigravity_gemini_model(
+                    model, thinking_level, thinking_budget, key_thinking_policy()
+                )
                 log.info(f"[ANTIGRAVITY] Mapped Gemini model: {model} -> {mapped_model}")
                 model = mapped_model
                 result["model"] = model
@@ -971,7 +1030,10 @@ async def normalize_gemini_request(
                         if thinking_budget is not None:
                             thinking_config["thinkingBudget"] = thinking_budget
                             thinking_config.pop("thinkingLevel", None)
-                        thinking_config["includeThoughts"] = return_thoughts
+                        # budget=0 表示不思考，此时不应再返回思考内容
+                        thinking_config["includeThoughts"] = (
+                            False if thinking_budget == 0 else return_thoughts
+                        )
             else:
                 # 针对非 Gemini 模型（如 Claude）
                 if is_thinking_model(model) or thinking_budget is not None or thinking_level is not None:
