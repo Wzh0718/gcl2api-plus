@@ -4765,19 +4765,19 @@ function _cmResultCell(row) {
     return `<td class="cm-result-cell">${chip}${attemptsSup}${verdict}</td>`;
 }
 
-const CM_RETRY_REASON_LABELS = {
-    hourly_cap: '养号小时预算已满',
-    not_selectable: '养号未就绪',
-    warmup_unavailable: '养号不可用',
-    no_project: '缺少 project_id',
-    no_token: '缺少 access_token',
-    rate_limited: '本次请求内已限流',
-    not_sendable: '本地准入被拒',
-};
-
 function _cmRetryReasonText(reason) {
+    // 映射内联在函数里：前端测试按函数名切片加载，模块级常量不在加载范围内。
     if (!reason) return '';
-    return CM_RETRY_REASON_LABELS[reason] || String(reason);
+    const labels = {
+        hourly_cap: '养号小时预算已满',
+        not_selectable: '养号未就绪',
+        warmup_unavailable: '养号不可用',
+        no_project: '缺少 project_id',
+        no_token: '缺少 access_token',
+        rate_limited: '本次请求内已限流',
+        not_sendable: '本地准入被拒',
+    };
+    return labels[reason] || String(reason);
 }
 
 function _cmTextRetryCells(row) {
