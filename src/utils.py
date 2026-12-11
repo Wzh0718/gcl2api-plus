@@ -51,14 +51,15 @@ def antigravity_channel() -> str:
     """
     return (os.getenv("ANTIGRAVITY_CHANNEL") or "cli").strip().lower()
 
-# 官方 CLI 实读值：version 来自 `agy --version`（1.5.20），构建号来自二进制内
-# `10xxxxxxxx` 常量（1031873201）。CLI 与 hub 的版本/构建号是两套序列，不能混用。
+# 官方 CLI 实读值：version 来自 `agy --version`（1.5.28），构建号来自实抓 UA
+# 末尾的 cl（1040625269，`antigravity/cli/1.5.28 ... cl=1040625269`）。
+# CLI 与 hub 的版本/构建号是两套序列，不能混用。
 #
 # 变量名刻意避开 ANTIGRAVITY_CLI_VERSION：那是历史「已退役 CLI 轨迹」的部署变量，
 # 生产容器里仍是 1.2.7，复用会让 UA 声明一个不存在的组合（version 1.2.7 配
-# cl 1031873201）。版本必须与构建号成对核验，不允许随手改。
-ANTIGRAVITY_CLI_VERSION = os.getenv("ANTIGRAVITY_AGY_CLI_VERSION", "1.5.20")
-ANTIGRAVITY_CLI_BUILD = os.getenv("ANTIGRAVITY_AGY_CLI_BUILD", "1031873201")
+# cl 1040625269）。版本必须与构建号成对核验，不允许随手改。
+ANTIGRAVITY_CLI_VERSION = os.getenv("ANTIGRAVITY_AGY_CLI_VERSION", "1.5.28")
+ANTIGRAVITY_CLI_BUILD = os.getenv("ANTIGRAVITY_AGY_CLI_BUILD", "1040625269")
 ANTIGRAVITY_CLI_AUTH_METHOD = os.getenv("ANTIGRAVITY_AGY_CLI_AUTH_METHOD", "consumer")
 
 # 平台字段的部署级默认值。变量名沿用历史命名（容器里已注入），语义是
@@ -78,8 +79,8 @@ def build_antigravity_user_agent(
     """Build the AGY User-Agent for the active channel.
 
     cli 通道（默认）：
-        antigravity/cli/1.5.20 (aidev_client; os_type=linux; arch=amd64;
-                                cl=1031873201; auth_method=consumer)
+        antigravity/cli/1.5.28 (aidev_client; os_type=linux; arch=amd64;
+                                cl=1040625269; auth_method=consumer)
     hub 通道（ANTIGRAVITY_CHANNEL=hub）保持 2.35.x 形态不变。
 
     version/cl 为 None 时取配置系统值（ENV > 面板配置 > 默认）。

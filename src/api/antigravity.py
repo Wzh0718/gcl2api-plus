@@ -8,6 +8,7 @@ import hashlib
 import inspect
 import json
 import math
+import os
 import random
 import re
 import time
@@ -4262,6 +4263,17 @@ async def fetch_available_models() -> List[Dict[str, Any]]:
         return []
 
 
+def _quota_summary_enabled() -> bool:
+    """是否顺带调用 retrieveUserQuotaSummary 取 weekly/5h 分组额度。
+
+    默认关闭：未验证账号调用会 403，且这是官方客户端只在上电时才发的探测，
+    网关按需轮询会放大账号异常信号。
+    """
+    return (os.getenv("ANTIGRAVITY_QUOTA_SUMMARY_ENABLED", "0") or "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
 async def fetch_quota_info(
     access_token: str,
     proxy_url: Any = ...,
@@ -4283,7 +4295,8 @@ async def fetch_quota_info(
             "success": True/False,
             "models": {
                 "model_name": {
-                    "remaining": 0.95,
+                    "remaining": 0.95,  # 缺 remainingFraction 时为 null（未知）
+                    "unknown": False,   # remaining 为 null 时为 True
                     "resetTime": "12-20 10:30",
                     "resetTimeRaw": "2025-12-20T02:30:00Z"
                 }
@@ -4335,7 +4348,15 @@ async def fetch_quota_info(
                 for model_id, model_data in data['models'].items():
                     if isinstance(model_data, dict) and 'quotaInfo' in model_data:
                         quota = model_data['quotaInfo']
-                        remaining = quota.get('remainingFraction', 0)
+                        # 未验证/未授权账号的 quotaInfo 只有 resetTime，没有
+                        # remainingFraction。缺字段必须保持“未知”，不能落成 0：
+                        # 0 会被避让逻辑当成额度耗尽，也会在面板显示“已用尽”。
+                        raw_remaining = quota.get('remainingFraction')
+                        remaining = (
+                            float(raw_remaining)
+                            if isinstance(raw_remaining, (int, float))
+                            else None
+                        )
                         reset_time_raw = quota.get('resetTime', '')
 
                         # 转换为北京时间
@@ -4352,16 +4373,22 @@ async def fetch_quota_info(
 
                         quota_info[model_id] = {
                             "remaining": remaining,
+                            "unknown": remaining is None,
                             "resetTime": reset_time_beijing,
                             "resetTimeRaw": reset_time_raw
                         }
 
-            # 分组额度（weekly/5h 窗口）——best-effort，失败不影响主结果
-            quota_groups = await _fetch_quota_summary_groups(
-                headers,
-                proxy_url,
-                project_id=project_id,
-            )
+            # 分组额度（weekly/5h 窗口）来自另一条 RPC（retrieveUserQuotaSummary）。
+            # 该接口对未验证账号直接 403，且属于官方客户端启动时才发的探测调用；
+            # 默认不再顺带请求，需要 weekly 视图时用
+            # ANTIGRAVITY_QUOTA_SUMMARY_ENABLED=1 显式开启。
+            quota_groups = None
+            if _quota_summary_enabled():
+                quota_groups = await _fetch_quota_summary_groups(
+                    headers,
+                    proxy_url,
+                    project_id=project_id,
+                )
 
             return {
                 "success": True,
