@@ -5927,15 +5927,23 @@ async function configurePreviewChannel(filename) {
 }
 
 function quotaPercentageValue(remainingFraction) {
+    // null/undefined/非数字表示“上游没有下发 remainingFraction”，是未知，
+    // 不是 0。0 会被当成额度耗尽。
+    if (remainingFraction === null || remainingFraction === undefined || remainingFraction === '') return null;
     const remaining = Number(remainingFraction);
-    if (!Number.isFinite(remaining)) return 0;
+    if (!Number.isFinite(remaining)) return null;
     return Math.min(100, Math.max(0, remaining * 100));
 }
 
 function formatQuotaPercentage(remainingFraction) {
     const percent = quotaPercentageValue(remainingFraction);
+    if (percent === null) return '—';
     const truncated = Math.trunc(percent * 100) / 100;
     return `${truncated.toFixed(2).replace(/\.?0+$/, '')}%`;
+}
+
+function isUnknownQuota(remainingFraction) {
+    return quotaPercentageValue(remainingFraction) === null;
 }
 
 async function toggleAntigravityQuotaDetails(pathId) {
@@ -6009,10 +6017,10 @@ async function toggleAntigravityQuotaDetails(pathId) {
                                     <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px;">
                             `;
                             for (const bucket of (group.buckets || [])) {
-                                const remaining = bucket.remainingFraction != null ? bucket.remainingFraction : 0;
+                                const remaining = bucket.remainingFraction != null ? bucket.remainingFraction : null;
                                 const remainingPct = quotaPercentageValue(remaining);
                                 const remainingLabel = formatQuotaPercentage(remaining);
-                                const usedPct = 100 - remainingPct;
+                                const usedPct = remainingPct === null ? 0 : 100 - remainingPct;
                                 const windowLabel = bucket.window === 'weekly' ? '每周限额' : (bucket.window === '5h' ? '5小时限额' : (bucket.displayName || bucket.bucketId || ''));
                                 let resetLabel = '';
                                 if (bucket.resetTime) {
@@ -6022,15 +6030,16 @@ async function toggleAntigravityQuotaDetails(pathId) {
                                     } catch (e) { resetLabel = ''; }
                                 }
                                 let bucketColor = '#28a745';
-                                if (remainingPct <= 10) bucketColor = '#dc3545';
+                                if (remainingPct === null) bucketColor = '#9e9e9e';
+                                else if (remainingPct <= 10) bucketColor = '#dc3545';
                                 else if (remainingPct <= 30) bucketColor = '#ffc107';
                                 else if (remainingPct <= 50) bucketColor = '#17a2b8';
-                                const usable = remainingPct > 0;
+                                const usable = remainingPct === null ? null : remainingPct > 0;
                                 groupsHTML += `
                                     <div style="background: white; border-left: 4px solid ${bucketColor}; border-radius: 4px; padding: 6px 10px; box-shadow: 0 1px 2px rgba(0,0,0,0.08);">
                                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
                                             <span style="font-size: 12px; color: #555;">${windowLabel}</span>
-                                            <span style="font-size: 13px; font-weight: bold; color: ${bucketColor};">${remainingLabel}${usable ? '' : ' · 已用尽'}</span>
+                                            <span style="font-size: 13px; font-weight: bold; color: ${bucketColor};">${remainingLabel}${usable === false ? ' · 已用尽' : (usable === null ? ' · 未知' : '')}</span>
                                         </div>
                                         <div style="width: 100%; height: 6px; background-color: #e9ecef; border-radius: 3px; overflow: hidden; margin-bottom: 3px;">
                                             <div style="width: ${usedPct}%; height: 100%; background-color: ${bucketColor};"></div>
@@ -6068,18 +6077,20 @@ async function toggleAntigravityQuotaDetails(pathId) {
                         `;
 
                         for (const [modelName, quotaData] of Object.entries(models)) {
-                            // 后端返回的是剩余比例 (0-1)，不是绝对数量
-                            const remainingFraction = quotaData.remaining || 0;
+                            // 后端返回的是剩余比例 (0-1)，不是绝对数量；null 表示上游
+                            // 未下发 remainingFraction（未知），不能按 0 渲染成已用尽。
+                            const remainingFraction = quotaData.remaining;
                             const resetTime = quotaData.resetTime || 'N/A';
 
                             // 计算已使用百分比（1 - 剩余比例）
                             const remainingPercentage = quotaPercentageValue(remainingFraction);
                             const remainingLabel = formatQuotaPercentage(remainingFraction);
-                            const usedPercentage = 100 - remainingPercentage;
+                            const usedPercentage = remainingPercentage === null ? 0 : 100 - remainingPercentage;
 
                             // 根据使用情况选择颜色
                             let percentageColor = '#28a745'; // 绿色：使用少
-                            if (usedPercentage >= 90) percentageColor = '#dc3545'; // 红色：使用多
+                            if (remainingPercentage === null) percentageColor = '#9e9e9e'; // 灰色：未知
+                            else if (usedPercentage >= 90) percentageColor = '#dc3545'; // 红色：使用多
                             else if (usedPercentage >= 70) percentageColor = '#ffc107'; // 黄色：使用较多
                             else if (usedPercentage >= 50) percentageColor = '#17a2b8'; // 蓝色：使用中等
 
@@ -6339,7 +6350,7 @@ function renderAntigravityQuotaSummary() {
 
     // 聚合：平均剩余 + 账号分布（充足>50% / 紧张10~50% / 耗尽≤10% / 无数据 / 失败）
     let sum = 0, counted = 0;
-    let full = 0, tight = 0, exhausted = 0, noData = 0, failed = 0, pending = 0;
+    let full = 0, tight = 0, exhausted = 0, unknown = 0, noData = 0, failed = 0, pending = 0;
     for (const fn of filenames) {
         const entry = state.data[fn];
         if (!entry) { pending++; continue; }
@@ -6347,6 +6358,7 @@ function renderAntigravityQuotaSummary() {
         const modelData = (entry.models || {})[state.selectedModel];
         if (!modelData) { noData++; continue; }
         const remainingPct = quotaPercentageValue(modelData.remaining);
+        if (remainingPct === null) { unknown++; continue; }
         sum += remainingPct;
         counted++;
         if (remainingPct <= 10) exhausted++;
@@ -6364,6 +6376,7 @@ function renderAntigravityQuotaSummary() {
     addSegment(full, '#28a745', '充足');
     addSegment(tight, '#ffc107', '紧张');
     addSegment(exhausted, '#dc3545', '耗尽');
+    addSegment(unknown, '#bdbdbd', '额度未知');
     addSegment(noData, '#9e9e9e', '无额度数据');
     addSegment(failed, '#f8bbd0', '获取失败');
     addSegment(pending, '#dee2e6', '待加载');
@@ -6377,6 +6390,7 @@ function renderAntigravityQuotaSummary() {
                 <span title="剩余>50%"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#28a745;"></span> 充足 ${full}</span>
                 <span title="剩余10%~50%"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#ffc107;"></span> 紧张 ${tight}</span>
                 <span title="剩余≤10%"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#dc3545;"></span> 耗尽 ${exhausted}</span>
+                ${unknown > 0 ? `<span title="上游未下发 remainingFraction"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#bdbdbd;"></span> 未知 ${unknown}</span>` : ''}
                 ${noData > 0 ? `<span title="额度数据中没有此模型"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#9e9e9e;"></span> 无数据 ${noData}</span>` : ''}
                 ${failed > 0 ? `<span title="获取失败"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#f8bbd0;"></span> 失败 ${failed}</span>` : ''}
                 ${pending > 0 ? `<span title="尚未加载"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#dee2e6;"></span> 待加载 ${pending}</span>` : ''}
@@ -6416,14 +6430,16 @@ function buildAntigravityQuotaOverviewInline(filename) {
 
     const remainingPct = quotaPercentageValue(modelData.remaining);
     const remainingLabel = formatQuotaPercentage(modelData.remaining);
-    const usedPct = 100 - remainingPct;
+    const unknown = remainingPct === null;
+    const usedPct = unknown ? 0 : 100 - remainingPct;
     let color = '#28a745';
-    if (remainingPct <= 10) color = '#dc3545';
+    if (unknown) color = '#9e9e9e';
+    else if (remainingPct <= 10) color = '#dc3545';
     else if (remainingPct <= 30) color = '#ffc107';
     else if (remainingPct <= 50) color = '#17a2b8';
     const resetLabel = modelData.resetTime && modelData.resetTime !== 'N/A'
         ? ` · 🔄 ${escapeHtml(modelData.resetTime)}` : '';
-    const exhausted = remainingPct <= 0;
+    const exhausted = !unknown && remainingPct <= 0;
 
     return `
         <div class="quota-inline-bar" style="display:flex;align-items:center;gap:8px;margin-top:6px;padding:4px 10px;background:#f8f9fa;border:1px solid #e9ecef;border-radius:4px;" title="${modelLabel} 剩余额度 ${remainingLabel}${resetLabel}">
@@ -6431,7 +6447,7 @@ function buildAntigravityQuotaOverviewInline(filename) {
             <span style="flex:1;height:6px;background:#e9ecef;border-radius:3px;overflow:hidden;">
                 <span style="display:block;height:100%;width:${usedPct}%;background-color:${color};transition:width 0.3s ease;"></span>
             </span>
-            <span style="font-size:12px;font-weight:bold;color:${color};white-space:nowrap;">${remainingLabel}${exhausted ? ' · 已用尽' : ''}</span>
+            <span style="font-size:12px;font-weight:bold;color:${color};white-space:nowrap;">${remainingLabel}${exhausted ? ' · 已用尽' : (unknown ? ' · 未知' : '')}</span>
         </div>`;
 }
 
