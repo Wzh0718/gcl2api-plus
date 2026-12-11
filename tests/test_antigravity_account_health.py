@@ -1455,13 +1455,37 @@ class AntigravityQuotaProjectTests(unittest.IsolatedAsyncioTestCase):
     async def test_quota_requests_use_stored_project_id(self):
         from src.api import antigravity
 
+        post_mock = AsyncMock(side_effect=[_FakeResponse(200, {"models": {}})])
+        with patch.dict(os.environ, {"ANTIGRAVITY_QUOTA_SUMMARY_ENABLED": "0"}), patch.object(
+            antigravity, "_post_with_host_fallback", post_mock
+        ):
+            result = await antigravity.fetch_quota_info(
+                "token",
+                project_id="project-123",
+                proxy_url=None,
+            )
+
+        self.assertTrue(result["success"])
+        # 分组额度默认关闭：只发 fetchAvailableModels 一次
+        self.assertEqual(len(post_mock.await_args_list), 1)
+        self.assertIsNone(result["groups"])
+        self.assertEqual(
+            post_mock.await_args_list[0].kwargs["json_body"],
+            {"project": "project-123"},
+        )
+
+    async def test_quota_summary_requested_only_when_enabled(self):
+        from src.api import antigravity
+
         post_mock = AsyncMock(
             side_effect=[
                 _FakeResponse(200, {"models": {}}),
                 _FakeResponse(200, {"groups": []}),
             ]
         )
-        with patch.object(antigravity, "_post_with_host_fallback", post_mock):
+        with patch.dict(os.environ, {"ANTIGRAVITY_QUOTA_SUMMARY_ENABLED": "1"}), patch.object(
+            antigravity, "_post_with_host_fallback", post_mock
+        ):
             result = await antigravity.fetch_quota_info(
                 "token",
                 project_id="project-123",
@@ -1470,11 +1494,9 @@ class AntigravityQuotaProjectTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result["success"])
         self.assertEqual(len(post_mock.await_args_list), 2)
+        self.assertEqual(result["groups"], [])
         for call in post_mock.await_args_list:
-            self.assertEqual(
-                call.kwargs["json_body"],
-                {"project": "project-123"},
-            )
+            self.assertEqual(call.kwargs["json_body"], {"project": "project-123"})
 
     async def test_quota_rejects_missing_project_id_without_upstream_request(self):
         from src.api import antigravity
