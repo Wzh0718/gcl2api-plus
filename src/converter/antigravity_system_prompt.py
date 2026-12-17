@@ -91,8 +91,10 @@ def _baseline_for_version(version: str) -> str:
     return path.read_text(encoding='utf-8').strip()
 
 
-CLI_PROMPT_VERSION = 'cli-1.5.20'
+CLI_PROMPT_VERSION = 'cli-1.5.31'
+CLI_PROMPT_VERSION_ACP = 'cli-1.5.31-acp'
 CLI_PROMPT_PATH = PROMPT_DIR / f'antigravity-{CLI_PROMPT_VERSION}.txt'
+CLI_PROMPT_PATH_ACP = PROMPT_DIR / f'antigravity-{CLI_PROMPT_VERSION_ACP}.txt'
 # 网关里没有 agy 的本地安装目录；这里用固定的容器内路径形态，既保持
 # <skills>/<user_information> 段落的字段结构，又不暴露宿主机路径。
 CLI_APP_DATA_DIR = '/root/.gemini/antigravity-cli'
@@ -100,10 +102,27 @@ CLI_WORKSPACE = '/root'
 CLI_WORKDIR = '/root'
 
 
-@lru_cache(maxsize=1)
-def _cli_baseline_template() -> str:
-    """agy CLI 1.5.20 的完整 system（实抓 21893 字符，动态字段已占位）。"""
-    return CLI_PROMPT_PATH.read_text(encoding='utf-8').strip()
+def _cli_surface() -> str:
+    try:
+        from src.utils import antigravity_cli_surface
+
+        return antigravity_cli_surface()
+    except Exception:
+        return 'tui'
+
+
+@lru_cache(maxsize=4)
+def _cli_baseline_template(surface: str = 'tui') -> str:
+    """agy CLI 1.5.31 的完整 system（2026-12-17 隔离环境实抓，动态字段已占位）。
+
+    TUI 与 ACP 的差异只在 ``<cli_overrides>``：ACP 额外要求遇到 plan 或
+    artifact 审批时让用户回复或使用 ``/artifact``。两条基线分别落盘，避免在
+    运行时做 fragile 的字符串替换。
+    """
+    path = CLI_PROMPT_PATH_ACP if surface == 'acp' else CLI_PROMPT_PATH
+    if not path.is_file():
+        path = CLI_PROMPT_PATH
+    return path.read_text(encoding='utf-8').strip()
 
 
 def cli_baseline(
@@ -117,7 +136,7 @@ def cli_baseline(
     ``{{CONVERSATION_ID}}`` 保留到 wrap_cli_request 再替换：会话 ID 要等
     选号后由 state 决定，converter 阶段还不可知。
     """
-    text = _cli_baseline_template()
+    text = _cli_baseline_template(_cli_surface())
     text = text.replace('{{APP_DATA_DIR}}', app_data_dir or CLI_APP_DATA_DIR)
     text = text.replace('{{WORKSPACE}}', workspace or CLI_WORKSPACE)
     text = text.replace('{{WORKDIR}}', workdir or CLI_WORKDIR)

@@ -130,6 +130,17 @@ class TestRequestNormalization:
         out = await normalize_gemini_request(_request("gemini-3.8-flash"), mode="antigravity")
         assert out["model"] == "gemini-3.8-flash-tiered"
 
+    async def test_antigravity_hydrogen_keeps_thinking_level(self, policy):
+        """1.5.31 CLI 实抓：4 系请求同时带档位化模型 ID 和 thinkingLevel。"""
+        policy("auto")
+        out = await normalize_gemini_request(_request("gemini-4-hydrogen-high"), mode="antigravity")
+        assert out["model"] == "gemini-4-hydrogen-high"
+        assert out["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "HIGH"
+
+        low = await normalize_gemini_request(_request("gemini-4-hydrogen-low"), mode="antigravity")
+        assert low["model"] == "gemini-4-hydrogen-low"
+        assert low["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "LOW"
+
 
 @pytest.mark.asyncio
 class TestKeyOverride:

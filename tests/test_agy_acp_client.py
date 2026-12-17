@@ -33,7 +33,8 @@ FAKE_AGENT = textwrap.dedent(
         if method == "initialize":
             out({"jsonrpc": "2.0", "id": rid, "result": {
                 "protocolVersion": 1,
-                "agentInfo": {"name": "fake", "version": "1.5.28"},
+                "agentInfo": {"name": "fake", "version": "1.5.31"},
+                "authMethods": [{"id": "oauth-personal"}, {"id": "gemini-api-key"}],
                 "agentCapabilities": {"_meta": {"antigravity": {"systemPrompt": {"append": True}}}},
             }})
         elif method == "authenticate":
@@ -85,7 +86,7 @@ def test_full_protocol_flow(fake_agent):
     updates = []
     with AcpClient(_config(fake_agent)) as client:
         init = client.initialize()
-        assert init["agentInfo"]["version"] == "1.5.28"
+        assert init["agentInfo"]["version"] == "1.5.31"
         auth = client.authenticate()
         assert auth["_meta"]["antigravity"]["tier"]["id"] == "g1-pro-tier"
         session = client.new_session()
@@ -155,6 +156,33 @@ def test_config_precedence_account_env_explicit(monkeypatch):
     config = resolve_acp_config({}, auth_method="oauth-personal")
     assert config.auth_method == "oauth-personal"
     assert config.model == "env-model"
+
+
+def test_initialize_sends_client_info(fake_agent, monkeypatch):
+    """1.5.31 把 clientInfo 映射为 UA host_path；客户端应显式声明 name/version。"""
+    config = _config(fake_agent, client_name="t3code", client_version="1.2.3")
+    with AcpClient(config) as client:
+        captured = {}
+        original = client._send
+
+        def spy(method, params, timeout):
+            if method == "initialize":
+                captured.update(params)
+            return original(method, params, timeout)
+
+        monkeypatch.setattr(client, "_send", spy)
+        client.initialize()
+    assert captured["clientInfo"] == {"name": "t3code", "version": "1.2.3"}
+
+
+def test_removed_oauth_business_falls_back_to_oauth_personal(fake_agent):
+    """1.5.31 的 authMethods 不再宣告 oauth-business，旧配置不能落成免费账号。"""
+    config = _config(fake_agent, auth_method="oauth-business")
+    with AcpClient(config) as client:
+        client.initialize()
+        assert client.auth_methods == ["oauth-personal", "gemini-api-key"]
+        client.authenticate()
+        assert client.auth_method_used == "oauth-personal"
 
 
 def test_account_env_overrides_are_passed(fake_agent, monkeypatch):

@@ -133,8 +133,11 @@ async def test_default_keyword_rewrite_then_identity_normalization(monkeypatch):
         if isinstance(part, dict) and isinstance(part.get('text'), str)
     )
     assert 'DeepSeek Harness' not in text
-    assert 'powered by' not in text.lower()
-    assert text.lstrip().startswith(baseline_prompt())
+    official = baseline_prompt()
+    assert text.lstrip().startswith(official)
+    # 1.5.31 官方基线自身含 "powered by Nano Banana"，只约束客户端来源的那一段。
+    client_part = text[text.index(official) + len(official):]
+    assert 'powered by' not in client_part.lower()
 
 @pytest.mark.parametrize('body', [
     'Return this exact template:\n```markdown\n## Runtime Context\noperating inside Acme.\n# Tool Specifications\n```',
