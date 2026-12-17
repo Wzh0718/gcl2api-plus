@@ -86,9 +86,28 @@ python scripts/agy_acp_probe.py --model gemini-4-hydrogen-high \
 - **生成信封**：1.5.31 的 `streamGenerateContent.request` 使用 camelCase
   `sessionId`（int64 字符串）而不是旧网关曾使用的 `session_id`；Gemini 4 系在
   `generationConfig.thinkingConfig` 使用 `thinkingLevel`（low/medium/high/xhigh）。
-- **版本/构建号**：UA 默认 `antigravity/cli/1.5.31` + `cl=1044443475`。
+- **版本/构建号**：UA 默认 `antigravity/cli/1.5.32` + `cl=1045645575`。
   1.5.31 能识别 `ws-ai-ultra-business-tier` 等业务档位；低于 1.5.31 的 CLI
   可能把 Gemini Business 账号显示/回落为 free，因此不要回退到旧版本。
+
+## 1.5.32 适配补充（Gemini Teams / Business）
+
+- **启动与额度端点**：1.5.32 修复非 consumer 会话把 startup/quota 请求发往
+  consumer 端点的问题。业务账号（Gemini Teams Standard/Premium、Workspace
+  PAYG、Gemini Enterprise）改用 `businessaicode.googleapis.com/v1beta`：
+  `:fetchConfig` / `:fetchQuotaStatus`（带 `entitlement.userTier` 查询参数），
+  生成请求走 `:generateContent` / `:streamGenerateContent`。
+- **账号轨道头**：API 请求新增 `X-Aicode-Account-Track: consumer|business`；
+  业务账号 UA 为 `...; auth_method=gcp; datacollection_opt_in=false;
+  telemetry_force_disabled=true`。
+- **统一登录令牌**：官方 `agy login` 生成的
+  `~/.gemini/antigravity-cli/antigravity-oauth-token-unified` 可直接上传到面板；
+  网关会识别其 `token` 嵌套结构与 `auth_method/user_tier/project_id/region`
+  元数据，使用 `antigravity_unified` client 刷新，并按业务/消费轨道带
+  `aicode` scope（业务账号需要）。
+- **System 基线**：比对 1.5.32 二进制内的 system 模板与 1.5.31 实抓基线未发现
+  变更（见 `reports/agy-cli-1.5.32-业务通道-2026-12-17.md`），继续使用
+  `antigravity-cli-1.5.31*.txt`。
 
 ## 测试
 

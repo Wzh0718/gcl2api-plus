@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Optional, Callable, Set, Tuple, Mapping
+from urllib.parse import quote, urlencode
 
 from src.antigravity_400_classifier import upstream_error_log_detail
 from src.antigravity_ttft import FirstOutputBudget, FirstOutputTimeoutError, gate_first_output
@@ -37,6 +38,7 @@ from fastapi import Response
 from config import (
     get_antigravity_api_url,
     get_antigravity_api_url_candidates,
+    get_antigravity_business_api_url,
     get_antigravity_model_fallback_chain,
     get_antigravity_network_check_enabled,
     get_antigravity_stream2nostream,
@@ -47,9 +49,18 @@ from log import log
 
 from src.credential_manager import credential_manager
 from src.httpx_client import (
+    get_async,
     get_decoded_response_headers,
     stream_post_async,
     post_async,
+)
+from src.antigravity_business import (
+    ACCOUNT_TRACK_BUSINESS,
+    antigravity_account_track,
+    build_business_generate_payload,
+    business_location,
+    business_user_tier,
+    is_antigravity_business_credential,
 )
 from src.stream_guard import aclose_quietly, finish_cleanup
 from src.models import Model, model_to_dict
@@ -701,6 +712,9 @@ def build_antigravity_headers(
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
         "Accept-Encoding": "gzip",
+        # 1.5.32 实抓：consumer / business 会话都带此头，服务端据此选择计费与
+        # 配额端点。缺少该头时业务账号会被当作 consumer 处理。
+        "X-Aicode-Account-Track": antigravity_account_track(credential_data),
     }
     # 有账号上下文时带上该账号稳定的语言偏好：整池同一个 Accept-Language
     # 是比 UA 更容易聚合的特征。探测类调用（无账号）保持原有头不变。
@@ -713,6 +727,112 @@ def build_antigravity_headers(
             credential_name or "", egress_country_for(credential_name or "")
         )
     return headers
+
+
+async def _business_generate_url(
+    project_id: str,
+    credential_data: Optional[Mapping[str, Any]],
+    *,
+    stream: bool,
+) -> str:
+    """BAIC GenerateContent 端点（1.5.32 业务账号路径）。"""
+    base = (await get_antigravity_business_api_url()).rstrip("/")
+    location = business_location(credential_data)
+    method = "streamGenerateContent" if stream else "generateContent"
+    url = (
+        f"{base}/v1beta/projects/{quote(project_id, safe='')}"
+        f"/locations/{quote(location, safe='')}:{method}"
+    )
+    if stream:
+        url += "?alt=sse"
+    return url
+
+
+def _business_request_headers(
+    access_token: str,
+    credential_data: Optional[Mapping[str, Any]],
+    credential_name: Optional[str],
+    project_id: str,
+    *,
+    image_request: bool = False,
+) -> Dict[str, str]:
+    headers = build_antigravity_headers(
+        access_token,
+        image_request=image_request,
+        project_id=project_id,
+        credential_data=credential_data,
+        credential_name=credential_name,
+    )
+    headers["X-Aicode-Account-Track"] = ACCOUNT_TRACK_BUSINESS
+    headers["X-Goog-User-Project"] = project_id
+    return headers
+
+
+async def _build_generation_target(
+    *,
+    inner_request: Dict[str, Any],
+    model_name: str,
+    project_id: str,
+    access_token: str,
+    credential_data: Optional[Mapping[str, Any]],
+    credential_key: Optional[str],
+    stream: bool,
+    image_request: bool = False,
+) -> Tuple[str, Dict[str, str], Dict[str, Any], str]:
+    """按账号轨道构建生成请求的 URL、请求头、请求体与 request_id。
+
+    consumer 轨道保持原 ``/v1internal:*`` 信封；business 轨道转换为
+    ``businessaicode.googleapis.com/v1beta`` 的 BAIC 请求。
+    """
+    if is_antigravity_business_credential(credential_data):
+        cli_payload, request_id = await wrap_cli_request(
+            inner_request,
+            model_name,
+            project_id,
+            user_email=(credential_data or {}).get("user_email"),
+            credential_key=credential_key,
+            credential_data=credential_data,
+        )
+        payload = build_business_generate_payload(
+            cli_payload.get("request", {}), model_name, credential_data
+        )
+        target_url = await _business_generate_url(
+            project_id, credential_data, stream=stream
+        )
+        auth_headers = _business_request_headers(
+            access_token,
+            credential_data,
+            credential_key,
+            project_id,
+            image_request=image_request,
+        )
+        auth_headers["X-Aicode-Request-Id"] = request_id
+        return target_url, auth_headers, payload, request_id
+
+    antigravity_url = (await get_antigravity_api_url()).rstrip("/")
+    method = "streamGenerateContent" if stream else "generateContent"
+    target_url = f"{antigravity_url}/v1internal:{method}"
+    if stream:
+        target_url += "?alt=sse"
+    auth_headers = build_antigravity_headers(
+        access_token,
+        image_request=image_request,
+        project_id=project_id,
+        credential_data=credential_data,
+        credential_name=credential_key,
+    )
+    wrap_kwargs = {
+        "user_email": (credential_data or {}).get("user_email"),
+        "credential_key": credential_key,
+    }
+    # 图片路径历史上不向 wrap_cli_request 传 credential_data；保持该调用形状，
+    # 避免无关的账号设备画像/融合逻辑进入图片信封（业务账号除外）。
+    if not image_request:
+        wrap_kwargs["credential_data"] = credential_data
+    payload, request_id = await wrap_cli_request(
+        inner_request, model_name, project_id, **wrap_kwargs
+    )
+    return target_url, auth_headers, payload, request_id
 
 
 
@@ -784,6 +904,16 @@ async def _get_available_models_for_credential(
     cached = _image_available_models_cache.get(cache_key)
     if cached and now - cached[0] < IMAGE_MODEL_CACHE_TTL_SECONDS:
         return set(cached[1])
+
+    if is_antigravity_business_credential(credential_data):
+        # 业务账号不请求 consumer 的 fetchAvailableModels；使用已核验的
+        # 静态/热更新目录作为可用模型集合。
+        from src.antigravity_model_catalog import get_model_ids
+
+        available = {str(model_id).strip().lower() for model_id in get_model_ids()}
+        _prune_image_model_cache(now, reserve_entries=1)
+        _image_available_models_cache[cache_key] = (now, available)
+        return available
 
     access_token = credential_data.get("access_token") or credential_data.get("token")
     if not access_token:
@@ -1632,27 +1762,19 @@ async def _stream_request_inner(
             )
             return
 
-    # 2. 构建URL和请求头
-    antigravity_url = (await get_antigravity_api_url()).rstrip("/")
-    target_url = f"{antigravity_url}/v1internal:streamGenerateContent?alt=sse"
-
-    auth_headers = build_antigravity_headers(
-        access_token,
+    # 2. 构建URL、请求头与请求体（按账号轨道选择 consumer / business）
+    target_url, auth_headers, final_payload, request_id = await _build_generation_target(
+        inner_request=inner_request,
+        model_name=model_name,
+        project_id=project_id,
+        access_token=access_token,
         credential_data=credential_data,
-        credential_name=current_file,
+        credential_key=current_file,
+        stream=True,
+        image_request=image_request,
     )
-
-    # 合并自定义headers
     if headers:
         auth_headers.update(headers)
-
-    # 构建 CLI 格式请求体
-    final_payload, request_id = await wrap_cli_request(
-        inner_request, model_name, project_id,
-        user_email=credential_data.get("user_email"),
-        credential_key=current_file,
-        credential_data=credential_data,
-    )
 
     # 3. 调用stream_post_async进行请求
     retry_config = await get_retry_config()
@@ -1728,7 +1850,7 @@ async def _stream_request_inner(
             log.warning(f"[BILLING] failed to record stream request: {type(exc).__name__}")
 
     async def refresh_credential_fast():
-        nonlocal current_file, credential_data, access_token, auth_headers, project_id, final_payload, proxy_url, request_id
+        nonlocal current_file, credential_data, access_token, auth_headers, project_id, final_payload, proxy_url, request_id, target_url
         if lease_tracker is not None:
             await lease_tracker.release()
         cred_result = await credential_manager.get_valid_credential(
@@ -1763,19 +1885,23 @@ async def _stream_request_inner(
                 if lease_tracker is not None:
                     await lease_tracker.release()
                 return None
-        new_payload, new_request_id = await wrap_cli_request(
-            inner_request,
-            model_name,
-            new_project_id,
-            user_email=new_data.get("user_email"),
-            credential_key=new_file,
+        new_target_url, new_headers, new_payload, new_request_id = await _build_generation_target(
+            inner_request=inner_request,
+            model_name=model_name,
+            project_id=new_project_id,
+            access_token=new_access_token,
             credential_data=new_data,
+            credential_key=new_file,
+            stream=True,
+            image_request=image_request,
         )
         current_file, credential_data = new_file, new_data
         access_token, project_id = new_access_token, new_project_id
         proxy_url = get_effective_proxy_url(new_data)
+        target_url, auth_headers = new_target_url, new_headers
+        if headers:
+            auth_headers.update(headers)
         final_payload, request_id = new_payload, new_request_id
-        auth_headers["Authorization"] = f"Bearer {new_access_token}"
         return True
 
     # 最近一次 apply_cred_result 拒绝候选的原因，写入换号摘要供面板展示。
@@ -1786,7 +1912,7 @@ async def _stream_request_inner(
     async def apply_cred_result(
         cred_result: Tuple[str, Dict[str, Any]], *, rebuild_payload: bool = True
     ) -> bool:
-        nonlocal current_file, credential_data, access_token, project_id, auth_headers, final_payload, proxy_url, request_id
+        nonlocal current_file, credential_data, access_token, project_id, auth_headers, final_payload, proxy_url, request_id, target_url
         new_file, new_data = cred_result
         apply_failure["reason"] = ""
         if new_file in rate_limited_credentials and not image_request:
@@ -1816,15 +1942,29 @@ async def _stream_request_inner(
                 )
                 apply_failure["reason"] = "no_project"
                 return False
-        if rebuild_payload:
-            new_payload, new_request_id = await wrap_cli_request(
-                inner_request,
-                model_name,
-                new_project_id,
-                user_email=new_data.get("user_email"),
-                credential_key=new_file,
-                credential_data=new_data,
+        rebuilt = bool(rebuild_payload)
+        if not rebuilt:
+            # 换号/换轨道时旧 URL 与请求体不能复用；仅地区换出口的同一账号
+            # 才允许走轻量重建。
+            rebuilt = (
+                is_antigravity_business_credential(new_data)
+                != is_antigravity_business_credential(credential_data)
+                or new_project_id != project_id
             )
+        if rebuilt:
+            new_target_url, new_headers, new_payload, new_request_id = await _build_generation_target(
+                inner_request=inner_request,
+                model_name=model_name,
+                project_id=new_project_id,
+                access_token=new_access_token,
+                credential_data=new_data,
+                credential_key=new_file,
+                stream=True,
+                image_request=image_request,
+            )
+            target_url, auth_headers = new_target_url, new_headers
+            if headers:
+                auth_headers.update(headers)
             final_payload, request_id = new_payload, new_request_id
         current_file, credential_data = new_file, new_data
         if lease_tracker is not None:
@@ -1833,8 +1973,8 @@ async def _stream_request_inner(
             )
         access_token, project_id = new_access_token, new_project_id
         proxy_url = get_effective_proxy_url(new_data)
-        auth_headers["Authorization"] = f"Bearer {new_access_token}"
-        if not rebuild_payload:
+        if not rebuilt:
+            auth_headers["Authorization"] = f"Bearer {new_access_token}"
             final_payload["project"] = new_project_id
         return True
 
@@ -2813,21 +2953,17 @@ async def _non_stream_image_request_inner(
             credential_data=credential_data,
             requested_model=requested_model,
         )
-        final_payload, last_request_id = await wrap_cli_request(
-            inner_request,
-            resolved_model,
-            project_id,
-            user_email=credential_data.get("user_email"),
+        image_target_url, auth_headers, final_payload, last_request_id = await _build_generation_target(
+            inner_request=inner_request,
+            model_name=resolved_model,
+            project_id=project_id,
+            access_token=access_token,
+            credential_data=credential_data,
             credential_key=current_file,
+            stream=False,
+            image_request=True,
         )
         bind_capture_credential(current_file, final_payload, credential_data)
-        auth_headers = build_antigravity_headers(
-            access_token,
-            image_request=True,
-            project_id=project_id,
-            credential_data=credential_data,
-            credential_name=current_file,
-        )
         if headers:
             auth_headers.update(headers)
 
@@ -2852,6 +2988,7 @@ async def _non_stream_image_request_inner(
             call_result = await _post_image_generate(
                 headers=auth_headers,
                 json_body=final_payload,
+                url=image_target_url,
                 proxy_url=get_effective_proxy_url(credential_data),
                 timeout=300.0,
                 request_id=last_request_id,
@@ -3229,28 +3366,19 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
                 media_type="application/json",
             )
 
-    # 2. 构建URL和请求头
-    antigravity_url = await get_antigravity_api_url()
-    target_url = f"{antigravity_url}/v1internal:generateContent"
-
-    auth_headers = build_antigravity_headers(
-        access_token,
+    # 2. 构建URL、请求头与请求体（按账号轨道选择 consumer / business）
+    inner_request = body.get("request", body)
+    target_url, auth_headers, final_payload, request_id = await _build_generation_target(
+        inner_request=inner_request,
+        model_name=model_name,
+        project_id=project_id,
+        access_token=access_token,
         credential_data=credential_data,
-        credential_name=current_file,
+        credential_key=current_file,
+        stream=False,
     )
-
-    # 合并自定义headers
     if headers:
         auth_headers.update(headers)
-
-    # 构建 CLI 格式请求体
-    inner_request = body.get("request", body)
-    final_payload, request_id = await wrap_cli_request(
-        inner_request, model_name, project_id,
-        user_email=credential_data.get("user_email"),
-        credential_key=current_file,
-        credential_data=credential_data,
-    )
 
     # 3. 调用post_async进行请求
     retry_config = await get_retry_config()
@@ -3310,7 +3438,7 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
             log.warning(f"[BILLING] failed to record non-stream request: {type(exc).__name__}")
 
     async def refresh_credential_fast():
-        nonlocal current_file, credential_data, access_token, auth_headers, project_id, final_payload, proxy_url, request_id
+        nonlocal current_file, credential_data, access_token, auth_headers, project_id, final_payload, proxy_url, request_id, target_url
         with measure_phase("credential_lookup"), database_timing_scope("credential"):
             cred_result = await credential_manager.get_valid_credential(
                 mode="antigravity", model_name=model_name,
@@ -3334,19 +3462,22 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
                     f"[ANTIGRAVITY] 换号目标缺少 project_id 且补齐失败: {new_file}"
                 )
                 return None
-        new_payload, new_request_id = await wrap_cli_request(
-            inner_request,
-            model_name,
-            new_project_id,
-            user_email=new_data.get("user_email"),
-            credential_key=new_file,
+        new_target_url, new_headers, new_payload, new_request_id = await _build_generation_target(
+            inner_request=inner_request,
+            model_name=model_name,
+            project_id=new_project_id,
+            access_token=new_access_token,
             credential_data=new_data,
+            credential_key=new_file,
+            stream=False,
         )
         current_file, credential_data = new_file, new_data
         access_token, project_id = new_access_token, new_project_id
         proxy_url = get_effective_proxy_url(new_data)
+        target_url, auth_headers = new_target_url, new_headers
+        if headers:
+            auth_headers.update(headers)
         final_payload, request_id = new_payload, new_request_id
-        auth_headers["Authorization"] = f"Bearer {new_access_token}"
         return True
 
     # 最近一次 apply_cred_result 拒绝候选的原因，写入换号摘要供面板展示。
@@ -3357,7 +3488,7 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
     async def apply_cred_result(
         cred_result: Tuple[str, Dict[str, Any]], *, rebuild_payload: bool = True
     ) -> bool:
-        nonlocal current_file, credential_data, access_token, project_id, auth_headers, final_payload, proxy_url, request_id
+        nonlocal current_file, credential_data, access_token, project_id, auth_headers, final_payload, proxy_url, request_id, target_url
         new_file, new_data = cred_result
         apply_failure["reason"] = ""
         if new_file in rate_limited_credentials:
@@ -3385,21 +3516,32 @@ async def _non_stream_text_attempt(body, headers, api_key_id, original_model, se
                 )
                 apply_failure["reason"] = "no_project"
                 return False
-        if rebuild_payload:
-            new_payload, new_request_id = await wrap_cli_request(
-                inner_request,
-                model_name,
-                new_project_id,
-                user_email=new_data.get("user_email"),
-                credential_key=new_file,
-                credential_data=new_data,
+        rebuilt = bool(rebuild_payload)
+        if not rebuilt:
+            rebuilt = (
+                is_antigravity_business_credential(new_data)
+                != is_antigravity_business_credential(credential_data)
+                or new_project_id != project_id
             )
+        if rebuilt:
+            new_target_url, new_headers, new_payload, new_request_id = await _build_generation_target(
+                inner_request=inner_request,
+                model_name=model_name,
+                project_id=new_project_id,
+                access_token=new_access_token,
+                credential_data=new_data,
+                credential_key=new_file,
+                stream=False,
+            )
+            target_url, auth_headers = new_target_url, new_headers
+            if headers:
+                auth_headers.update(headers)
             final_payload, request_id = new_payload, new_request_id
         current_file, credential_data = new_file, new_data
         access_token, project_id = new_access_token, new_project_id
         proxy_url = get_effective_proxy_url(new_data)
-        auth_headers["Authorization"] = f"Bearer {new_access_token}"
-        if not rebuild_payload:
+        if not rebuilt:
+            auth_headers["Authorization"] = f"Bearer {new_access_token}"
             final_payload["project"] = new_project_id
         return True
 
@@ -4106,6 +4248,7 @@ async def _post_image_generate(
     *,
     headers: Dict[str, str],
     json_body: Dict[str, Any],
+    url: Optional[str] = None,
     proxy_url: Any = ...,
     timeout: float = 300.0,
     request_id: Optional[str] = None,
@@ -4113,7 +4256,12 @@ async def _post_image_generate(
     start_admission=None,
 ) -> ImageUpstreamResult:
     """Run image generation on the configured AGY host with capacity backoff."""
-    host = (await get_antigravity_api_url()).rstrip("/")
+    if url:
+        target_url = url
+        host = url.split("://", 1)[-1].split("/", 1)[0]
+    else:
+        host = (await get_antigravity_api_url()).rstrip("/")
+        target_url = f"{host}/v1internal:generateContent"
     attempts: List[ImageUpstreamAttempt] = []
     for capacity_attempt in range(IMAGE_CAPACITY_MAX_RETRIES + 1):
         usage_attempt = await begin_account_usage(credential_name)
@@ -4122,7 +4270,7 @@ async def _post_image_generate(
             if start_admission is not None:
                 start_admission.started()
             response = await post_async(
-                url=f"{host}/v1internal:generateContent",
+                url=target_url,
                 json=json_body,
                 headers=headers,
                 proxy_url=proxy_url,
@@ -4198,6 +4346,18 @@ async def fetch_available_models() -> List[Dict[str, Any]]:
     if not access_token:
         log.error(f"[ANTIGRAVITY] No access token in credential: {current_file}")
         return []
+
+    if is_antigravity_business_credential(credential_data):
+        # 1.5.32 业务账号的模型目录来自 businessaicode fetchConfig；本网关
+        # 不在此处复刻 BAIC config 转换，直接返回已核验的目录基线，避免误打
+        # consumer fetchAvailableModels（会返回 403 或错误配额）。
+        from src.antigravity_model_catalog import get_model_ids
+
+        current_timestamp = int(datetime.now(timezone.utc).timestamp())
+        return [
+            model_to_dict(Model(id=model_id, object="model", created=current_timestamp, owned_by="google"))
+            for model_id in get_model_ids()
+        ]
 
     # 构建请求头（沿用该账号画像，保持与生成请求同一份 UA）
     headers = build_antigravity_headers(
@@ -4283,6 +4443,58 @@ def _quota_summary_enabled() -> bool:
     }
 
 
+async def _fetch_business_quota_status_groups(
+    access_token: str,
+    proxy_url: Any,
+    project_id: str,
+    credential_data: Mapping[str, Any],
+    credential_name: Optional[str] = None,
+) -> Optional[list]:
+    """业务账号额度：GET /v1beta/projects/{project}/locations/{loc}:fetchQuotaStatus。"""
+    base = (await get_antigravity_business_api_url()).rstrip("/")
+    location = business_location(credential_data)
+    url = (
+        f"{base}/v1beta/projects/{quote(project_id, safe='')}"
+        f"/locations/{quote(location, safe='')}:fetchQuotaStatus"
+    )
+    tier = business_user_tier(credential_data)
+    if tier:
+        url += "?" + urlencode({"entitlement.userTier": tier})
+    headers = _business_request_headers(
+        access_token, credential_data, credential_name, project_id
+    )
+    headers.pop("Content-Type", None)
+    try:
+        response = await get_async(
+            url,
+            headers=headers,
+            timeout=30.0,
+            proxy_url=proxy_url,
+            transport="antigravity",
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning(f"[ANTIGRAVITY QUOTA] business fetchQuotaStatus error: {exc}")
+        return None
+    if response.status_code != 200:
+        log.warning(
+            f"[ANTIGRAVITY QUOTA] business fetchQuotaStatus failed "
+            f"({response.status_code}): {response.text[:300]}"
+        )
+        return None
+    try:
+        data = response.json()
+    except Exception as exc:  # noqa: BLE001
+        log.warning(f"[ANTIGRAVITY QUOTA] business fetchQuotaStatus invalid JSON: {exc}")
+        return None
+    groups = data.get("groups") if isinstance(data, dict) else None
+    if isinstance(groups, list):
+        return groups
+    log.warning(
+        f"[ANTIGRAVITY QUOTA] business fetchQuotaStatus unexpected shape: {str(data)[:200]}"
+    )
+    return None
+
+
 async def fetch_quota_info(
     access_token: str,
     proxy_url: Any = ...,
@@ -4338,6 +4550,26 @@ async def fetch_quota_info(
     )
 
     try:
+        if is_antigravity_business_credential(credential_data):
+            # 1.5.32 修复：业务会话的额度请求不再发往 consumer 端点。
+            groups = await _fetch_business_quota_status_groups(
+                access_token,
+                proxy_url,
+                project_id,
+                credential_data or {},
+                credential_name,
+            )
+            if groups is None:
+                return {
+                    "success": False,
+                    "error": "Business fetchQuotaStatus 请求失败",
+                }
+            return {
+                "success": True,
+                "models": {},
+                "groups": groups,
+            }
+
         # 默认配置时按 sandbox → daily → prod 降级
         response = await _post_with_host_fallback(
             "/v1internal:fetchAvailableModels",
@@ -4444,7 +4676,10 @@ ANTIGRAVITY_PAID_TIER_KINDS = {
     # 1.5.31 新增的 Gemini Business（Ultra for Business）paidTier。
     "ws-ai-ultra-business-tier": "paid",
     # Workspace/Gemini Business 与 Google Cloud 付费档在客户端里出现过的 ID。
+    "ws-gemini-teams-standard-tier": "paid",
     "ws-gemini-teams-premium-tier": "paid",
+    "ws-paygo-standard-tier": "paid",
+    "ws-paygo-starter-tier": "paid",
     "teams-premium-tier": "paid",
     "gcp-ge-plus-tier": "paid",
     "gdp-premium-tier": "paid",

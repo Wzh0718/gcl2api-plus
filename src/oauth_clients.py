@@ -14,10 +14,16 @@ from typing import List, Optional
 
 from log import log
 
-from src.utils import ANTIGRAVITY_CLIENT_ID, ANTIGRAVITY_CLIENT_SECRET
+from src.utils import (
+    ANTIGRAVITY_CLIENT_ID,
+    ANTIGRAVITY_CLIENT_SECRET,
+    ANTIGRAVITY_UNIFIED_CLIENT_ID,
+    ANTIGRAVITY_UNIFIED_CLIENT_SECRET,
+)
 
 # 内置 client 的 key 与环境变量名
 BUILTIN_CLIENT_KEY = "antigravity_enterprise"
+UNIFIED_CLIENT_KEY = "antigravity_unified"
 ENV_OAUTH_CLIENTS = "ANTIGRAVITY_OAUTH_CLIENTS"
 ENV_OAUTH_CLIENT_KEY = "ANTIGRAVITY_OAUTH_CLIENT_KEY"
 
@@ -46,6 +52,19 @@ def _builtin_client() -> OAuthClientConfig:
         client_secret=ANTIGRAVITY_CLIENT_SECRET,
         is_builtin=True,
     )
+
+
+def _builtin_clients() -> List[OAuthClientConfig]:
+    return [
+        _builtin_client(),
+        OAuthClientConfig(
+            key=UNIFIED_CLIENT_KEY,
+            label="Antigravity Unified",
+            client_id=ANTIGRAVITY_UNIFIED_CLIENT_ID,
+            client_secret=ANTIGRAVITY_UNIFIED_CLIENT_SECRET,
+            is_builtin=True,
+        ),
+    ]
 
 
 def _parse_env_clients() -> List[OAuthClientConfig]:
@@ -83,7 +102,7 @@ def _ensure_initialized():
     if _clients is not None:
         return
 
-    clients = [_builtin_client()]
+    clients = _builtin_clients()
     for env_client in _parse_env_clients():
         # 同 key 覆盖（可覆盖内置 client），否则追加
         for i, existing in enumerate(clients):

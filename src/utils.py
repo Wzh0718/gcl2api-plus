@@ -65,15 +65,15 @@ def antigravity_cli_surface() -> str:
     """
     return get_antigravity_cli_surface_sync()
 
-# 官方 CLI 实读值：version 来自 `agy --version`（1.5.31），构建号来自实抓 UA
-# 末尾的 cl（1044443475，`antigravity/cli/1.5.31 ... cl=1044443475`）。
+# 官方 CLI 实读值：version 来自 `agy --version`（1.5.32），构建号来自实抓 UA
+# 末尾的 cl（1045645575，`antigravity/cli/1.5.32 ... cl=1045645575`）。
 # CLI 与 hub 的版本/构建号是两套序列，不能混用。
 #
 # 变量名刻意避开 ANTIGRAVITY_CLI_VERSION：那是历史「已退役 CLI 轨迹」的部署变量，
 # 生产容器里仍是 1.2.7，复用会让 UA 声明一个不存在的组合（version 1.2.7 配
-# cl 1044443475）。版本必须与构建号成对核验，不允许随手改。
-ANTIGRAVITY_CLI_VERSION = os.getenv("ANTIGRAVITY_AGY_CLI_VERSION", "1.5.31")
-ANTIGRAVITY_CLI_BUILD = os.getenv("ANTIGRAVITY_AGY_CLI_BUILD", "1044443475")
+# cl 1045645575）。版本必须与构建号成对核验，不允许随手改。
+ANTIGRAVITY_CLI_VERSION = os.getenv("ANTIGRAVITY_AGY_CLI_VERSION", "1.5.32")
+ANTIGRAVITY_CLI_BUILD = os.getenv("ANTIGRAVITY_AGY_CLI_BUILD", "1045645575")
 ANTIGRAVITY_CLI_AUTH_METHOD = os.getenv("ANTIGRAVITY_AGY_CLI_AUTH_METHOD", "consumer")
 
 # 平台字段的部署级默认值。变量名沿用历史命名（容器里已注入），语义是
@@ -91,24 +91,29 @@ def build_antigravity_user_agent(
     cl: Optional[str] = None,
     *,
     surface: Optional[str] = None,
+    auth_method: Optional[str] = None,
+    business: bool = False,
 ) -> str:
     """Build the AGY User-Agent for the active channel.
 
     cli 通道（默认）：
-        antigravity/cli/1.5.31 (aidev_client; os_type=linux; arch=amd64;
-                                cl=1044443475; auth_method=consumer)
+        antigravity/cli/1.5.32 (aidev_client; os_type=linux; arch=amd64;
+                                cl=1045645575; auth_method=consumer)
     ACP 形态（ANTIGRAVITY_CLI_SURFACE=acp）在 auth_method 后追加
     ``datacollection_opt_in``（设置 ANTIGRAVITY_CLI_DATACOLLECTION_OPT_IN 时）
     与 ``host_path``（ANTIGRAVITY_CLI_HOST_PATH，默认 unknown/unknown）。
+    1.5.32 实抓的业务授权（unified business license）UA 还带
+    ``auth_method=gcp; datacollection_opt_in=false; telemetry_force_disabled=true``。
     hub 通道（ANTIGRAVITY_CHANNEL=hub）保持 2.35.x 形态不变。
 
     version/cl 为 None 时取配置系统值（ENV > 面板配置 > 默认）。
     """
     if antigravity_channel() == "cli":
+        method = auth_method or ("gcp" if business else ANTIGRAVITY_CLI_AUTH_METHOD)
         ua = (
             f"antigravity/cli/{version or ANTIGRAVITY_CLI_VERSION} "
             f"(aidev_client; os_type={os_type}; arch={arch}; "
-            f"cl={cl or ANTIGRAVITY_CLI_BUILD}; auth_method={ANTIGRAVITY_CLI_AUTH_METHOD}"
+            f"cl={cl or ANTIGRAVITY_CLI_BUILD}; auth_method={method}"
         )
         if (surface or antigravity_cli_surface()) == "acp":
             opt_in = os.getenv("ANTIGRAVITY_CLI_DATACOLLECTION_OPT_IN", "").strip().lower()
@@ -118,6 +123,10 @@ def build_antigravity_user_agent(
                 os.getenv("ANTIGRAVITY_CLI_HOST_PATH") or "unknown/unknown"
             ).strip()
             ua += f"; host_path={host_path or 'unknown/unknown'}"
+        if business:
+            if "datacollection_opt_in=" not in ua:
+                ua += "; datacollection_opt_in=false"
+            ua += "; telemetry_force_disabled=true"
         return ua + ")"
     if version is None or cl is None:
         from config import get_antigravity_hub_cl_sync, get_antigravity_hub_version_sync
@@ -159,8 +168,21 @@ def get_antigravity_user_agent_for(
     if antigravity_channel() == "cli":
         # CLI 的版本/构建号是独立序列，不能沿用 hub 画像的 hub_version/cl；
         # 只有平台字段（os_type/arch）继续按账号分散。
+        business = False
+        auth_method = None
+        if credential_data:
+            from src.antigravity_business import (
+                antigravity_account_track,
+                ACCOUNT_TRACK_BUSINESS,
+            )
+
+            business = antigravity_account_track(credential_data) == ACCOUNT_TRACK_BUSINESS
+            raw_method = str(credential_data.get("auth_method") or "").strip().lower()
+            if raw_method in {"consumer", "gcp", "enterprise"}:
+                auth_method = "gcp" if business else raw_method
         return build_antigravity_user_agent(
             os_type=profile["os_type"], arch=profile["arch"],
+            auth_method=auth_method, business=business,
         )
 
     version = profile["hub_version"]
@@ -210,6 +232,25 @@ ANTIGRAVITY_SCOPES = [
     'https://www.googleapis.com/auth/cclog',
     'https://www.googleapis.com/auth/experimentsandconfigs'
 ]
+
+# 1.5.32 unified Google 登录（flexible-api）client。官方 CLI 先以
+# ``https://www.googleapis.com/auth/flexible-api`` 取得 refresh token，
+# 刷新时再按 scope 参数降级到 cloud-platform / aicode 等具体 scope。
+ANTIGRAVITY_UNIFIED_CLIENT_ID = (
+    "884354919052-36trc1jjb3tguiac32ov6cod268c5blh"
+    ".apps.googleusercontent.com"
+)
+ANTIGRAVITY_UNIFIED_CLIENT_SECRET = (
+    "GOCSPX-" + "9YQWpF7RWDC0QTdj-YxKMwR0ZtsX"
+)
+ANTIGRAVITY_UNIFIED_SCOPES = [
+    'https://www.googleapis.com/auth/cloud-platform',
+    'https://www.googleapis.com/auth/userinfo.email',
+    'https://www.googleapis.com/auth/userinfo.profile',
+    'https://www.googleapis.com/auth/cclog',
+    'https://www.googleapis.com/auth/experimentsandconfigs',
+]
+ANTIGRAVITY_AICODE_SCOPE = 'https://www.googleapis.com/auth/aicode'
 
 # 统一的 Token URL（两种模式相同）
 TOKEN_URL = "https://oauth2.googleapis.com/token"
