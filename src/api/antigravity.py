@@ -518,14 +518,14 @@ async def wrap_cli_request(
 
     if not is_image_request:
         # Agent 请求沿用 CLI 会话字段；原生图片请求不携带这些字段。
-        # 出站字段名必须是 snake_case 的 session_id：官方 CLI 1.5.20 与 hub 2.35.2
-        # 二进制里 `session_id` 分别出现 57/49 次，`sessionId` 均为 0 次（Go 结构体
-        # tag 与 protobuf json 名一致）。
+        # 出站字段名必须是 camelCase 的 sessionId：2026-12-17 对 agy CLI 1.5.31
+        # 的 TUI/ACP 实抓里，streamGenerateContent 的 request 内部均为
+        # `"sessionId": "<int64 字符串>"`，没有 session_id。
         # 入站的 sessionId 是调用方的会话键，只用于本地会话复用，必须剔除——
         # wrap_cli_request 开头的 dict(gemini_request) 会把它原样带进来。
         inner.pop("sessionId", None)
         inner.pop("session_id", None)
-        inner["session_id"] = state.session_id
+        inner["sessionId"] = state.session_id
         inner["labels"] = _build_labels(model, state)
 
         # CLI 基线的 <user_information> 里有会话/数据目录占位，只有选号后
@@ -582,12 +582,21 @@ async def wrap_cli_request(
     else:
         request_id = _generate_request_id(state.conversation_id, state.trajectory_id, state.step_index)
 
-    # 非 gmail 账号使用 jetski 指纹
-    email = (user_email or "").strip().lower()
-    is_gmail = not email or email.endswith(("@gmail.com", "@googlemail.com"))
-    user_agent = "antigravity" if is_gmail else "jetski"
-    if not is_gmail:
-        inner["metadata"] = {"ideType": "JETSKI"}
+    # agy CLI 1.5.31 实抓：TUI/ACP 的生成请求顶层 userAgent 恒为 antigravity，
+    # request 内不带 metadata；即使 loadCodeAssist 返回 isWorkspaceUser=true 和
+    # Gemini Business paidTier 也相同。jetski + metadata.ideType=JETSKI 只保留给
+    # hub/IDE 通道的非 Gmail 账号（历史行为），避免把企业/教育邮箱的 CLI 请求
+    # 改成和官方 CLI 不一致的形态。
+    from src.utils import antigravity_channel
+
+    if antigravity_channel() == "cli":
+        user_agent = "antigravity"
+    else:
+        email = (user_email or "").strip().lower()
+        is_gmail = not email or email.endswith(("@gmail.com", "@googlemail.com"))
+        user_agent = "antigravity" if is_gmail else "jetski"
+        if not is_gmail:
+            inner["metadata"] = {"ideType": "JETSKI"}
 
     # 工具声明形态对齐（默认开启）：只重排顺序/统一大小写，不改工具名与参数语义。
     if inner.get("tools"):
@@ -4432,6 +4441,13 @@ ANTIGRAVITY_PAID_TIER_KINDS = {
     "helium-tier": "paid",
     "standard-tier": "paid",
     "g1-ultra-tier": "paid",
+    # 1.5.31 新增的 Gemini Business（Ultra for Business）paidTier。
+    "ws-ai-ultra-business-tier": "paid",
+    # Workspace/Gemini Business 与 Google Cloud 付费档在客户端里出现过的 ID。
+    "ws-gemini-teams-premium-tier": "paid",
+    "teams-premium-tier": "paid",
+    "gcp-ge-plus-tier": "paid",
+    "gdp-premium-tier": "paid",
 }
 # 库内 tier 快照属于付费档的取值。
 # 注意：tier 列在 sqlite/psql/mongo 三套存储里都是 DEFAULT 'pro'，导入期未能

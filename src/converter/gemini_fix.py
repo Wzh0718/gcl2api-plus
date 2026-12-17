@@ -652,6 +652,19 @@ def get_thinking_settings(model_name: str) -> tuple[Optional[int], Optional[str]
 
     # ========== 新 CLI 模式: 基于思考预算/等级 ==========
 
+    # Gemini 4 系列: 使用 thinkingLevel（low/medium/high/xhigh）
+    if "gemini-4" in base_model:
+        if "-xhigh" in model_name:
+            return None, "XHIGH"
+        if "-high" in model_name:
+            return None, "HIGH"
+        if "-medium" in model_name:
+            return None, "MEDIUM"
+        if "-low" in model_name or "-minimal" in model_name:
+            return None, "LOW"
+        # 目录只下发档位化 ID；裸名默认档与 defaultAgentModelId 一致为 -high。
+        return None, "HIGH"
+
     # Gemini 3 Preview 系列: 使用 thinkingLevel
     if "gemini-3" in base_model or "gemini-3.5" in base_model:
         if "-high" in model_name:
@@ -1042,13 +1055,22 @@ async def normalize_gemini_request(
                     generation_config.pop("thinkingConfig", None)
                 else:
                     # 对于 Gemini 2.5 系列，保留 thinkingConfig
-                    if is_thinking_model(model) or thinking_budget is not None:
+                    if (
+                        is_thinking_model(model)
+                        or thinking_budget is not None
+                        or thinking_level is not None
+                    ):
                         if "thinkingConfig" not in generation_config:
                             generation_config["thinkingConfig"] = {}
                         thinking_config = generation_config["thinkingConfig"]
                         if thinking_budget is not None:
                             thinking_config["thinkingBudget"] = thinking_budget
                             thinking_config.pop("thinkingLevel", None)
+                        elif thinking_level is not None:
+                            # Gemini 4 的档位由模型 ID 与 thinkingLevel 共同表达；
+                            # 1.5.31 CLI 实抓为 includeThoughts + thinkingLevel。
+                            thinking_config["thinkingLevel"] = thinking_level.upper()
+                            thinking_config.pop("thinkingBudget", None)
                         # budget=0 表示不思考，此时不应再返回思考内容
                         thinking_config["includeThoughts"] = (
                             False if thinking_budget == 0 else return_thoughts

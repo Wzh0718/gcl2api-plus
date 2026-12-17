@@ -28,6 +28,8 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 DEFAULT_COMMAND = "agy"
 DEFAULT_AUTH_METHOD = "oauth-personal"
 DEFAULT_TIMEOUT = 300.0
+DEFAULT_CLIENT_NAME = "gcli2api"
+DEFAULT_CLIENT_VERSION = "1.0"
 
 AUTH_URL_RE = re.compile(r"https://accounts\.google\.com/\S+")
 VERSION_RE = re.compile(r"^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)")
@@ -53,6 +55,8 @@ class AcpConfig:
     timeout_seconds: float = DEFAULT_TIMEOUT
     client_fs_read: bool = False
     system_prompt_append: Optional[str] = None
+    client_name: str = DEFAULT_CLIENT_NAME
+    client_version: str = DEFAULT_CLIENT_VERSION
     env: Mapping[str, str] = field(default_factory=dict)
     auth_url_callback: Optional[Callable[[str], None]] = None
 
@@ -129,6 +133,13 @@ def resolve_acp_config(
         "antigravity_acp_system_prompt_append",
         None,
     )
+    client_name = pick(
+        "client_name", "AGY_ACP_CLIENT_NAME", "antigravity_acp_client_name", DEFAULT_CLIENT_NAME
+    )
+    client_version = pick(
+        "client_version", "AGY_ACP_CLIENT_VERSION", "antigravity_acp_client_version",
+        DEFAULT_CLIENT_VERSION,
+    )
 
     resolved_command = shutil.which(str(command)) or str(command)
     extra_env = dict(account.get("env") or {})
@@ -154,6 +165,8 @@ def resolve_acp_config(
         timeout_seconds=timeout,
         client_fs_read=_truthy(fs_read_raw),
         system_prompt_append=str(append) if append else None,
+        client_name=str(client_name),
+        client_version=str(client_version),
         env=extra_env,
         auth_url_callback=overrides.get("auth_url_callback"),
     )
@@ -184,6 +197,8 @@ class AcpClient:
         self._auth_url: Optional[str] = None
         self._readers: List[threading.Thread] = []
         self.initialize_result: Optional[dict] = None
+        self.auth_methods: List[str] = []
+        self.auth_method_used: Optional[str] = None
         self.session_id: Optional[str] = None
         self.available_models: List[dict] = []
 
@@ -335,16 +350,42 @@ class AcpClient:
     def initialize(self, timeout: Optional[float] = None) -> dict:
         result = self._send(
             "initialize",
-            {"protocolVersion": 1, "clientCapabilities": self._client_capabilities()},
+            {
+                "protocolVersion": 1,
+                "clientCapabilities": self._client_capabilities(),
+                # 1.5.31 的 ACP UA 会把 clientInfo 映射成 host_path=<name>/<version>；
+                # 缺省时客户端只能报 unknown/unknown。显式声明自身身份更接近真实接入。
+                "clientInfo": {
+                    "name": self.config.client_name,
+                    "version": self.config.client_version,
+                },
+            },
             timeout or 60.0,
         )
         self.initialize_result = result
+        self.auth_methods = [
+            str(method.get("id"))
+            for method in result.get("authMethods", [])
+            if isinstance(method, Mapping) and method.get("id")
+        ]
         return result
 
     def authenticate(self, method_id: Optional[str] = None, timeout: Optional[float] = None) -> dict:
+        requested = method_id or self.config.auth_method
+        chosen = requested
+        # 1.5.28 及更早版本由 ACP 单独宣告 oauth-business；1.5.31 已移除该
+        # method，业务账号统一走 oauth-personal（登录后按 license 识别）。
+        # 旧配置若仍指定 oauth-business，按初始化返回的 authMethods 回退，
+        # 避免把“方法不存在”误当成无权益而落入免费态。
+        if self.auth_methods and requested not in self.auth_methods:
+            if "oauth-personal" in self.auth_methods:
+                chosen = "oauth-personal"
+            else:
+                chosen = self.auth_methods[0]
+        self.auth_method_used = chosen
         return self._send(
             "authenticate",
-            {"methodId": method_id or self.config.auth_method},
+            {"methodId": chosen},
             timeout or 90.0,
         )
 

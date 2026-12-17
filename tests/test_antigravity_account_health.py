@@ -42,6 +42,44 @@ class AntigravityUserAgentTests(unittest.TestCase):
             os.environ.pop("ANTIGRAVITY_CHANNEL", None)
             self.assertEqual(antigravity_channel(), "cli")
 
+    def test_default_cli_fingerprint_is_agy_1_5_31(self):
+        from src.utils import build_antigravity_user_agent
+
+        with patch.dict(
+            os.environ,
+            {"ANTIGRAVITY_CHANNEL": "cli", "ANTIGRAVITY_CLI_SURFACE": "tui"},
+            clear=False,
+        ):
+            ua = build_antigravity_user_agent()
+        self.assertEqual(
+            ua,
+            "antigravity/cli/1.5.31 (aidev_client; os_type=linux; arch=amd64; "
+            "cl=1044443475; auth_method=consumer)",
+        )
+
+    def test_acp_surface_matches_cli_1_5_31_extra_fields(self):
+        from src.utils import build_antigravity_user_agent
+
+        with patch.dict(
+            os.environ,
+            {
+                "ANTIGRAVITY_CHANNEL": "cli",
+                "ANTIGRAVITY_CLI_SURFACE": "acp",
+                "ANTIGRAVITY_CLI_DATACOLLECTION_OPT_IN": "false",
+                "ANTIGRAVITY_CLI_HOST_PATH": "t3code/1.2.3",
+            },
+            clear=False,
+        ):
+            ua = build_antigravity_user_agent(
+                version="1.5.31", os_type="linux", arch="amd64", cl="1044443475"
+            )
+        self.assertEqual(
+            ua,
+            "antigravity/cli/1.5.31 (aidev_client; os_type=linux; arch=amd64; "
+            "cl=1044443475; auth_method=consumer; datacollection_opt_in=false; "
+            "host_path=t3code/1.2.3)",
+        )
+
     def test_default_header_does_not_use_obsolete_windows_signature(self):
         with patch.dict(os.environ, {}, clear=False):
             import src.utils as utils
@@ -1262,8 +1300,17 @@ class AntigravityJetskiFingerprintTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["userAgent"], "antigravity")
         self.assertNotIn("metadata", payload["request"])
 
-    async def test_non_gmail_account_uses_jetski_fingerprint(self):
-        payload, _ = await self._wrap("someone@example.com")
+    async def test_non_gmail_account_keeps_antigravity_on_cli_channel(self):
+        """1.5.31 实抓：Workspace/Business 账号的 CLI 请求仍用 antigravity。"""
+        with patch.dict(os.environ, {"ANTIGRAVITY_CHANNEL": "cli"}):
+            payload, _ = await self._wrap("someone@example.com")
+
+        self.assertEqual(payload["userAgent"], "antigravity")
+        self.assertNotIn("metadata", payload["request"])
+
+    async def test_non_gmail_account_uses_jetski_fingerprint_on_hub_channel(self):
+        with patch.dict(os.environ, {"ANTIGRAVITY_CHANNEL": "hub"}):
+            payload, _ = await self._wrap("someone@example.com")
 
         self.assertEqual(payload["userAgent"], "jetski")
         self.assertEqual(

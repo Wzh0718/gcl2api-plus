@@ -212,12 +212,16 @@ Redis 侧状态自愈，没有额外清理任务：
 | 变量 | 作用 | 默认值 |
 | --- | --- | --- |
 | `ENABLE_GEMINICLI` ★ | 是否启用 GeminiCLI 路由 | `false` |
-| `ANTIGRAVITY_CLI_VERSION` ★ | User-Agent 客户端版本号；上游按版本下发模型列表，过旧会缺新模型，须跟随真实 agy cli | `1.2.7` |
+| `ANTIGRAVITY_AGY_CLI_VERSION` ★ | 模拟的 agy CLI 版本号（与构建号成对核验；低于 1.5.31 可能被上游按 free 档处理，Gemini Business 会掉权益） | `1.5.31` |
+| `ANTIGRAVITY_AGY_CLI_BUILD` ★ | 与 `ANTIGRAVITY_AGY_CLI_VERSION` 配套的 UA `cl`，必须从对应官方二进制实抓 | `1044443475` |
+| `ANTIGRAVITY_CLI_SURFACE` ★ | 模拟的客户端形态：`tui`（默认）或 `acp`；决定 UA 的 `host_path` 字段和 CLI system 基线（`<cli_overrides>`） | `tui` |
+| `ANTIGRAVITY_CLI_HOST_PATH` ★ | ACP 形态 UA 的 `host_path`，对应 `initialize.clientInfo` 的 `name/version` | `unknown/unknown` |
+| `ANTIGRAVITY_CLI_DATACOLLECTION_OPT_IN` ★ | ACP 形态 UA 是否追加 `datacollection_opt_in`（`true`/`false`）；留空不追加 | 空 |
 | `ANTIGRAVITY_CLI_OS_TYPE` ★ | User-Agent os_type 字段 | `linux` |
 | `ANTIGRAVITY_CLI_ARCH` ★ | User-Agent arch 字段（仅标识串，与镜像架构无关） | `amd64` |
-| `ANTIGRAVITY_CLI_AUTH_METHOD` ★ | User-Agent auth_method 字段 | `consumer` |
-| `ANTIGRAVITY_HUB_VERSION` ★ | 正式请求使用的 Antigravity hub 版本 | `2.28.2` |
-| `ANTIGRAVITY_HUB_CL` ★ | 与 hub 版本配套的 changelist，由官方二进制 `--stamp` 核验 | `1009437749` |
+| `ANTIGRAVITY_AGY_CLI_AUTH_METHOD` ★ | User-Agent auth_method 字段 | `consumer` |
+| `ANTIGRAVITY_HUB_VERSION` ★ | 正式请求使用的 Antigravity hub 版本 | `2.35.2` |
+| `ANTIGRAVITY_HUB_CL` ★ | 与 hub 版本配套的 changelist，由官方二进制 `--stamp` 核验 | `1029311855` |
 | `ANTIGRAVITY_NATIVE_TRANSPORT_ENABLED` ★ | AGY/OAuth 使用 Go 原生传输；OAuth 为 HTTP/2、CloudCode 为无 ALPN 的 HTTP/1.1，helper 失败不静默降级 | `false` |
 | `ANTIGRAVITY_NATIVE_TRANSPORT_BINARY` ★ | Go helper 路径 | `native/agytransport/agytransport` |
 | `ANTIGRAVITY_NATIVE_TRANSPORT_SOCKET` ★ | helper 的 0600 Unix socket | `${CREDENTIALS_DIR}/agytransport.sock` |

@@ -51,15 +51,28 @@ def antigravity_channel() -> str:
     """
     return (os.getenv("ANTIGRAVITY_CHANNEL") or "cli").strip().lower()
 
-# 官方 CLI 实读值：version 来自 `agy --version`（1.5.28），构建号来自实抓 UA
-# 末尾的 cl（1040625269，`antigravity/cli/1.5.28 ... cl=1040625269`）。
+
+def antigravity_cli_surface() -> str:
+    """当前 CLI 通道模拟的客户端形态：``tui``（默认）或 ``acp``。
+
+    1.5.31 实抓显示两种形态的 UA 不同：ACP 在 ``auth_method`` 之后额外带
+    ``host_path``（``initialize.clientInfo`` 的 ``name/version``），关闭遥测时
+    还会带 ``datacollection_opt_in=false``；TUI 不带这两个字段。系统提示词
+    也只有 ACP 的 ``<cli_overrides>`` 多一句 plan/artifact 审批说明，因此按
+    同一开关同时选择 UA 与基线，避免出现“UA 是 ACP、system 是 TUI”的混搭。
+    """
+    raw = (os.getenv("ANTIGRAVITY_CLI_SURFACE") or "tui").strip().lower()
+    return raw if raw in {"tui", "acp"} else "tui"
+
+# 官方 CLI 实读值：version 来自 `agy --version`（1.5.31），构建号来自实抓 UA
+# 末尾的 cl（1044443475，`antigravity/cli/1.5.31 ... cl=1044443475`）。
 # CLI 与 hub 的版本/构建号是两套序列，不能混用。
 #
 # 变量名刻意避开 ANTIGRAVITY_CLI_VERSION：那是历史「已退役 CLI 轨迹」的部署变量，
 # 生产容器里仍是 1.2.7，复用会让 UA 声明一个不存在的组合（version 1.2.7 配
-# cl 1040625269）。版本必须与构建号成对核验，不允许随手改。
-ANTIGRAVITY_CLI_VERSION = os.getenv("ANTIGRAVITY_AGY_CLI_VERSION", "1.5.28")
-ANTIGRAVITY_CLI_BUILD = os.getenv("ANTIGRAVITY_AGY_CLI_BUILD", "1040625269")
+# cl 1044443475）。版本必须与构建号成对核验，不允许随手改。
+ANTIGRAVITY_CLI_VERSION = os.getenv("ANTIGRAVITY_AGY_CLI_VERSION", "1.5.31")
+ANTIGRAVITY_CLI_BUILD = os.getenv("ANTIGRAVITY_AGY_CLI_BUILD", "1044443475")
 ANTIGRAVITY_CLI_AUTH_METHOD = os.getenv("ANTIGRAVITY_AGY_CLI_AUTH_METHOD", "consumer")
 
 # 平台字段的部署级默认值。变量名沿用历史命名（容器里已注入），语义是
@@ -75,22 +88,36 @@ def build_antigravity_user_agent(
     os_type: str = ANTIGRAVITY_PLATFORM_OS_TYPE,
     arch: str = ANTIGRAVITY_PLATFORM_ARCH,
     cl: Optional[str] = None,
+    *,
+    surface: Optional[str] = None,
 ) -> str:
     """Build the AGY User-Agent for the active channel.
 
     cli 通道（默认）：
-        antigravity/cli/1.5.28 (aidev_client; os_type=linux; arch=amd64;
-                                cl=1040625269; auth_method=consumer)
+        antigravity/cli/1.5.31 (aidev_client; os_type=linux; arch=amd64;
+                                cl=1044443475; auth_method=consumer)
+    ACP 形态（ANTIGRAVITY_CLI_SURFACE=acp）在 auth_method 后追加
+    ``datacollection_opt_in``（设置 ANTIGRAVITY_CLI_DATACOLLECTION_OPT_IN 时）
+    与 ``host_path``（ANTIGRAVITY_CLI_HOST_PATH，默认 unknown/unknown）。
     hub 通道（ANTIGRAVITY_CHANNEL=hub）保持 2.35.x 形态不变。
 
     version/cl 为 None 时取配置系统值（ENV > 面板配置 > 默认）。
     """
     if antigravity_channel() == "cli":
-        return (
+        ua = (
             f"antigravity/cli/{version or ANTIGRAVITY_CLI_VERSION} "
             f"(aidev_client; os_type={os_type}; arch={arch}; "
-            f"cl={cl or ANTIGRAVITY_CLI_BUILD}; auth_method={ANTIGRAVITY_CLI_AUTH_METHOD})"
+            f"cl={cl or ANTIGRAVITY_CLI_BUILD}; auth_method={ANTIGRAVITY_CLI_AUTH_METHOD}"
         )
+        if (surface or antigravity_cli_surface()) == "acp":
+            opt_in = os.getenv("ANTIGRAVITY_CLI_DATACOLLECTION_OPT_IN", "").strip().lower()
+            if opt_in in {"true", "false"}:
+                ua += f"; datacollection_opt_in={opt_in}"
+            host_path = (
+                os.getenv("ANTIGRAVITY_CLI_HOST_PATH") or "unknown/unknown"
+            ).strip()
+            ua += f"; host_path={host_path or 'unknown/unknown'}"
+        return ua + ")"
     if version is None or cl is None:
         from config import get_antigravity_hub_cl_sync, get_antigravity_hub_version_sync
 
