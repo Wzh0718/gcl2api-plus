@@ -158,6 +158,15 @@ def test_config_precedence_account_env_explicit(monkeypatch):
     assert config.model == "env-model"
 
 
+def test_panel_subcommand_is_used(monkeypatch):
+    """面板保存的 antigravity_acp_subcommand 必须进入 resolve_acp_config。"""
+    import config as app_config
+
+    monkeypatch.setattr("config._config_cache", {"antigravity_acp_subcommand": "acp-panel"})
+    resolved = resolve_acp_config(None, command="/bin/true")
+    assert resolved.subcommand == "acp-panel"
+
+
 def test_initialize_sends_client_info(fake_agent, monkeypatch):
     """1.5.31 把 clientInfo 映射为 UA host_path；客户端应显式声明 name/version。"""
     config = _config(fake_agent, client_name="t3code", client_version="1.2.3")

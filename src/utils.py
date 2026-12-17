@@ -2,7 +2,7 @@ import hmac
 import os
 from typing import Any, List, Mapping, Optional, Tuple
 
-from config import get_api_password, get_panel_password
+from config import get_antigravity_cli_surface_sync, get_api_password, get_panel_password
 from fastapi import Depends, HTTPException, Header, Query, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from log import log
@@ -60,9 +60,10 @@ def antigravity_cli_surface() -> str:
     还会带 ``datacollection_opt_in=false``；TUI 不带这两个字段。系统提示词
     也只有 ACP 的 ``<cli_overrides>`` 多一句 plan/artifact 审批说明，因此按
     同一开关同时选择 UA 与基线，避免出现“UA 是 ACP、system 是 TUI”的混搭。
+    取值优先级：面板配置 ``antigravity_cli_surface`` > 环境变量
+    ``ANTIGRAVITY_CLI_SURFACE`` > 默认 ``tui``。
     """
-    raw = (os.getenv("ANTIGRAVITY_CLI_SURFACE") or "tui").strip().lower()
-    return raw if raw in {"tui", "acp"} else "tui"
+    return get_antigravity_cli_surface_sync()
 
 # 官方 CLI 实读值：version 来自 `agy --version`（1.5.31），构建号来自实抓 UA
 # 末尾的 cl（1044443475，`antigravity/cli/1.5.31 ... cl=1044443475`）。

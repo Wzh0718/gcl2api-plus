@@ -2604,6 +2604,78 @@
                             </div>
 
                             <div class="form-group">
+                                <label for="antigravityCliSurface">CLI 客户端形态（TUI / ACP）:</label>
+                                <select id="antigravityCliSurface">
+                                    <option value="tui">TUI 终端</option>
+                                    <option value="acp">ACP stdio 服务</option>
+                                </select>
+                                <small
+                                    style="display: block; color: #666; font-size: 12px; margin-top: 5px;">同时决定 CLI UA（ACP 追加 host_path / datacollection_opt_in）和 system 基线；面板值优先于 ANTIGRAVITY_CLI_SURFACE，默认 TUI
+                                    <span style="color: #28a745;">✓ 支持热更新</span></small>
+                            </div>
+
+                            <div class="form-group">
+                                <label for="antigravityAcpCommand">ACP 命令:</label>
+                                <input type="text" id="antigravityAcpCommand" placeholder="agy" />
+                                <small style="display: block; color: #666; font-size: 12px; margin-top: 5px;">可执行文件；留空回退环境变量 AGY_ACP_COMMAND 或 agy。</small>
+                            </div>
+
+                            <div class="form-group">
+                                <label for="antigravityAcpSubcommand">ACP 子命令:</label>
+                                <input type="text" id="antigravityAcpSubcommand" placeholder="acp" />
+                                <small style="display: block; color: #666; font-size: 12px; margin-top: 5px;">默认 acp，对应 agy acp。</small>
+                            </div>
+
+                            <div class="form-group">
+                                <label for="antigravityAcpAuthMethod">ACP 认证方式:</label>
+                                <select id="antigravityAcpAuthMethod">
+                                    <option value="oauth-personal">oauth-personal（1.5.31 默认，自动识别 Business）</option>
+                                    <option value="oauth-business">oauth-business（仅旧版 CLI）</option>
+                                    <option value="gemini-api-key">gemini-api-key</option>
+                                    <option value="agent-platform">agent-platform</option>
+                                </select>
+                                <small style="display: block; color: #666; font-size: 12px; margin-top: 5px;">1.5.31 已移除 oauth-business；旧配置会自动回退到 oauth-personal。</small>
+                            </div>
+
+                            <div class="form-group">
+                                <label for="antigravityAcpModel">ACP 模型:</label>
+                                <input type="text" id="antigravityAcpModel" placeholder="留空取 session/new 的首个可用模型" />
+                            </div>
+
+                            <div class="form-group">
+                                <label for="antigravityAcpCwd">ACP 工作目录:</label>
+                                <input type="text" id="antigravityAcpCwd" placeholder="留空为进程 cwd" />
+                            </div>
+
+                            <div class="form-group">
+                                <label for="antigravityAcpTimeoutSeconds">ACP 单轮超时（秒）:</label>
+                                <input type="number" id="antigravityAcpTimeoutSeconds" min="1" max="3600" step="1" placeholder="300" />
+                            </div>
+
+                            <div class="form-group">
+                                <label>
+                                    <input type="checkbox" id="antigravityAcpClientFsRead" />
+                                    声明 ACP 客户端可读取文件（fs.readTextFile）
+                                </label>
+                            </div>
+
+                            <div class="form-group">
+                                <label for="antigravityAcpSystemPromptAppend">ACP 追加系统提示:</label>
+                                <textarea id="antigravityAcpSystemPromptAppend" rows="2"
+                                    placeholder="仅在 agent 声明 _meta.antigravity.systemPrompt.append 时生效"></textarea>
+                            </div>
+
+                            <div class="form-group">
+                                <label for="antigravityAcpClientName">ACP 客户端名称:</label>
+                                <input type="text" id="antigravityAcpClientName" placeholder="gcli2api" />
+                            </div>
+
+                            <div class="form-group">
+                                <label for="antigravityAcpClientVersion">ACP 客户端版本:</label>
+                                <input type="text" id="antigravityAcpClientVersion" placeholder="1.0" />
+                            </div>
+
+                            <div class="form-group">
                                 <label>
                                     <input type="checkbox" id="antigravityPacingEnabled" />
                                     账号请求节奏与并发控制

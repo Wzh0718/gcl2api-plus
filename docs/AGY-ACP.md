@@ -11,7 +11,8 @@
 显式参数 > 账号级 credential["acp"] > 面板配置 antigravity_acp_* > 环境变量 AGY_ACP_* > 默认值
 ```
 
-面板键即使暂时没有 UI，也可以由配置系统写入；键名固定，便于后续加面板项。
+面板「兼容与模型 → CLI 客户端（TUI / ACP）」已提供全部 `antigravity_acp_*` 配置项；
+键名固定，也可由配置系统写入。
 
 ## 全局（面板 / ENV）
 
@@ -74,7 +75,9 @@ python scripts/agy_acp_probe.py --model gemini-4-hydrogen-high \
 - **UA 形态**：1.5.31 TUI 的 UA 以 `...; auth_method=consumer)` 结尾；ACP 在其后
   追加 `; host_path=<clientInfo.name>/<clientInfo.version>`，使用
   `--disable-telemetry` 时还会追加 `; datacollection_opt_in=false`。
-  网关侧用 `ANTIGRAVITY_CLI_SURFACE=tui|acp` 选择对应形态，ACP 形态的
+  网关侧用面板「兼容与模型 → CLI 客户端（TUI / ACP）」的 `antigravity_cli_surface`
+  （或 `ANTIGRAVITY_CLI_SURFACE=tui|acp`）选择对应形态，面板值优先于环境变量；
+  ACP 形态的
   `host_path` 默认 `unknown/unknown`，可用 `ANTIGRAVITY_CLI_HOST_PATH` 覆盖；
   `ANTIGRAVITY_CLI_DATACOLLECTION_OPT_IN=false` 可补齐遥测关闭字段。
 - **System 基线**：`src/prompts/antigravity-cli-1.5.31.txt`（TUI）与

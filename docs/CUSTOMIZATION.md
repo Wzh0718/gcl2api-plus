@@ -214,7 +214,7 @@ Redis 侧状态自愈，没有额外清理任务：
 | `ENABLE_GEMINICLI` ★ | 是否启用 GeminiCLI 路由 | `false` |
 | `ANTIGRAVITY_AGY_CLI_VERSION` ★ | 模拟的 agy CLI 版本号（与构建号成对核验；低于 1.5.31 可能被上游按 free 档处理，Gemini Business 会掉权益） | `1.5.31` |
 | `ANTIGRAVITY_AGY_CLI_BUILD` ★ | 与 `ANTIGRAVITY_AGY_CLI_VERSION` 配套的 UA `cl`，必须从对应官方二进制实抓 | `1044443475` |
-| `ANTIGRAVITY_CLI_SURFACE` ★ | 模拟的客户端形态：`tui`（默认）或 `acp`；决定 UA 的 `host_path` 字段和 CLI system 基线（`<cli_overrides>`） | `tui` |
+| `ANTIGRAVITY_CLI_SURFACE` ★ | 模拟的客户端形态：`tui`（默认）或 `acp`；决定 UA 的 `host_path` 字段和 CLI system 基线（`<cli_overrides>`）。面板「兼容与模型 → CLI 客户端（TUI / ACP）」的 `antigravity_cli_surface` 优先于本变量 | `tui` |
 | `ANTIGRAVITY_CLI_HOST_PATH` ★ | ACP 形态 UA 的 `host_path`，对应 `initialize.clientInfo` 的 `name/version` | `unknown/unknown` |
 | `ANTIGRAVITY_CLI_DATACOLLECTION_OPT_IN` ★ | ACP 形态 UA 是否追加 `datacollection_opt_in`（`true`/`false`）；留空不追加 | 空 |
 | `ANTIGRAVITY_CLI_OS_TYPE` ★ | User-Agent os_type 字段 | `linux` |

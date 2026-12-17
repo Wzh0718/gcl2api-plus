@@ -620,6 +620,39 @@ def get_antigravity_hub_cl_sync() -> str:
     return os.getenv("ANTIGRAVITY_HUB_CL") or _ANTIGRAVITY_HUB_CL_DEFAULT
 
 
+_ANTIGRAVITY_CLI_SURFACE_DEFAULT = "tui"
+ANTIGRAVITY_CLI_SURFACES = ("tui", "acp")
+
+
+def _normalize_antigravity_cli_surface(value: Any) -> str:
+    raw = str(value or "").strip().lower()
+    return raw if raw in ANTIGRAVITY_CLI_SURFACES else _ANTIGRAVITY_CLI_SURFACE_DEFAULT
+
+
+async def get_antigravity_cli_surface() -> str:
+    """CLI 客户端形态：面板配置 > ENV > 默认。
+
+    与 hub UA 版本相同，面板值优先；这样部署时保留的
+    ANTIGRAVITY_CLI_SURFACE 只作为兜底，不会锁死面板切换。
+    """
+    value = await get_config_value("antigravity_cli_surface")
+    if value:
+        return _normalize_antigravity_cli_surface(value)
+    return _normalize_antigravity_cli_surface(
+        os.getenv("ANTIGRAVITY_CLI_SURFACE") or _ANTIGRAVITY_CLI_SURFACE_DEFAULT
+    )
+
+
+def get_antigravity_cli_surface_sync() -> str:
+    """同步版（UA / 基线选择热路径用）：面板配置缓存 > ENV > 默认。"""
+    cached = _get_cached_config("antigravity_cli_surface")
+    if cached:
+        return _normalize_antigravity_cli_surface(cached)
+    return _normalize_antigravity_cli_surface(
+        os.getenv("ANTIGRAVITY_CLI_SURFACE") or _ANTIGRAVITY_CLI_SURFACE_DEFAULT
+    )
+
+
 # Antigravity 请求节奏与 429 治理（2026-10-21）。与 hub 指纹同理，这些策略参数
 # 走 面板配置 > ENV > 默认值，便于随时调参不调部署。
 _ANTIGRAVITY_PACING_ENABLED_DEFAULT = True

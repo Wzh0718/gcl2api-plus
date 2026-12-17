@@ -152,6 +152,7 @@ def resolve_acp_config(
     else:
         subcommand = _first(
             account.get("subcommand"),
+            _cached("antigravity_acp_subcommand"),
             env.get("AGY_ACP_SUBCOMMAND"),
             "acp",
         )
