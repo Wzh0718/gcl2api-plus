@@ -603,6 +603,9 @@ class CredentialManager:
         存储层会自动处理轮换顺序
         """
         await self._ensure_initialized()
+        from src.antigravity_business import normalize_antigravity_credential
+
+        credential_data = normalize_antigravity_credential(credential_data)
         await self._storage_adapter.store_credential(credential_name, credential_data, mode="antigravity")
         log.info(f"Antigravity credential added/updated: {credential_name}")
 

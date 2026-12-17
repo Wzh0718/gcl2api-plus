@@ -42,7 +42,7 @@ class AntigravityUserAgentTests(unittest.TestCase):
             os.environ.pop("ANTIGRAVITY_CHANNEL", None)
             self.assertEqual(antigravity_channel(), "cli")
 
-    def test_default_cli_fingerprint_is_agy_1_5_31(self):
+    def test_default_cli_fingerprint_is_agy_1_5_32(self):
         from src.utils import build_antigravity_user_agent
 
         with patch.dict(
@@ -53,8 +53,8 @@ class AntigravityUserAgentTests(unittest.TestCase):
             ua = build_antigravity_user_agent()
         self.assertEqual(
             ua,
-            "antigravity/cli/1.5.31 (aidev_client; os_type=linux; arch=amd64; "
-            "cl=1044443475; auth_method=consumer)",
+            "antigravity/cli/1.5.32 (aidev_client; os_type=linux; arch=amd64; "
+            "cl=1045645575; auth_method=consumer)",
         )
 
     def test_acp_surface_matches_cli_1_5_31_extra_fields(self):

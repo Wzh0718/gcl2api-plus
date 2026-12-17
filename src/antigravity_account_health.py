@@ -8,6 +8,7 @@ from typing import Any, Mapping, Optional, Tuple
 from log import log
 
 from src.antigravity_error_classifier import classify_antigravity_403
+from src.antigravity_business import antigravity_account_track
 from src.httpx_client import get_async, post_async
 from src.egress_probe import observe_egress
 from src.proxy_groups import proxy_argument_from_network
@@ -281,6 +282,7 @@ async def check_antigravity_account_health(
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
         "Accept-Encoding": "gzip",
+        "X-Aicode-Account-Track": antigravity_account_track(credential_data),
     }
     try:
         response = await post_async(
@@ -304,7 +306,11 @@ async def check_antigravity_account_health(
             from src.google_oauth_api import warm_antigravity_environment
 
             await warm_antigravity_environment(
-                api_base_url, headers, warmup_project, proxy_url=proxy_url
+                api_base_url,
+                headers,
+                warmup_project,
+                proxy_url=proxy_url,
+                credential_data=credential_data,
             )
             drift_note = _project_drift_note(
                 credential_name, credential_data, warmup_project

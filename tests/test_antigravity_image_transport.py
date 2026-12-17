@@ -67,6 +67,7 @@ def test_image_headers_match_native_cli_without_quota_project_headers():
         "Authorization": "Bearer redacted",
         "Content-Type": "application/json",
         "Accept-Encoding": "gzip",
+        "X-Aicode-Account-Track": "consumer",
     }
 
 
