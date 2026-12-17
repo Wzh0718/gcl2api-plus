@@ -39,6 +39,9 @@
 - `src/agy_acp_client.py`：initialize 携带 `clientInfo`；`authenticate` 按
   初始化返回的 `authMethods` 回退，旧 `oauth-business` 配置自动切到
   `oauth-personal`。
+- 面板「兼容与模型 → CLI 客户端（TUI / ACP）」新增 `antigravity_cli_surface` 与
+  全部 `antigravity_acp_*` 配置项；面板值优先于环境变量，桌面/移动端模板与
+  `front/common.js` 均支持加载、保存和校验。
 - `src/bridge_audit.py`：CLI 基线识别兼容 1.5.20（`terminal_sandbox`）与
   1.5.31（`cli_overrides`）。
 - 文档：`docs/AGY-ACP.md`、`docs/CUSTOMIZATION.md`、`.env.example`。
