@@ -141,6 +141,7 @@ async def get_config(token: str = Depends(verify_panel_token)):
         # Antigravity hub 轨迹指纹（UA 版本/CL，2026-10-21 起）
         current_config["antigravity_hub_version"] = await config.get_antigravity_hub_version()
         current_config["antigravity_hub_cl"] = await config.get_antigravity_hub_cl()
+        current_config["antigravity_cli_surface"] = await config.get_antigravity_cli_surface()
 
         # Antigravity 请求节奏与 429 治理（2026-10-21 起）
         current_config["antigravity_pacing_enabled"] = await config.get_antigravity_pacing_enabled()
@@ -399,6 +400,48 @@ async def save_config(request: ConfigSaveRequest, token: str = Depends(verify_pa
                 if len(hub_value.strip()) > 64:
                     raise HTTPException(status_code=400, detail=f"{hub_label}过长（最多 64 字符）")
                 new_config[hub_key] = hub_value.strip()
+
+        if "antigravity_cli_surface" in new_config:
+            surface = new_config["antigravity_cli_surface"]
+            if not isinstance(surface, str):
+                raise HTTPException(status_code=400, detail="CLI 客户端形态必须是字符串")
+            surface = surface.strip().lower()
+            if surface not in config.ANTIGRAVITY_CLI_SURFACES:
+                raise HTTPException(status_code=400, detail="CLI 客户端形态必须是 tui 或 acp")
+            new_config["antigravity_cli_surface"] = surface
+
+        for acp_key, acp_label, acp_limit in (
+            ("antigravity_acp_command", "ACP 命令", 512),
+            ("antigravity_acp_subcommand", "ACP 子命令", 64),
+            ("antigravity_acp_auth_method", "ACP 认证方式", 64),
+            ("antigravity_acp_model", "ACP 模型", 128),
+            ("antigravity_acp_cwd", "ACP 工作目录", 1024),
+            ("antigravity_acp_client_name", "ACP 客户端名称", 64),
+            ("antigravity_acp_client_version", "ACP 客户端版本", 64),
+            ("antigravity_acp_system_prompt_append", "ACP 追加系统提示", 20000),
+        ):
+            if acp_key in new_config:
+                acp_value = new_config[acp_key]
+                if not isinstance(acp_value, str):
+                    raise HTTPException(status_code=400, detail=f"{acp_label}必须是字符串")
+                if acp_key != "antigravity_acp_system_prompt_append":
+                    acp_value = acp_value.strip()
+                if len(acp_value) > acp_limit:
+                    raise HTTPException(status_code=400, detail=f"{acp_label}过长（最多 {acp_limit} 字符）")
+                new_config[acp_key] = acp_value
+
+        if "antigravity_acp_timeout_seconds" in new_config:
+            try:
+                acp_timeout = float(new_config["antigravity_acp_timeout_seconds"])
+                if not math.isfinite(acp_timeout) or acp_timeout <= 0 or acp_timeout > 3600:
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                raise HTTPException(status_code=400, detail="ACP 超时必须是大于 0 且不超过 3600 的秒数")
+            new_config["antigravity_acp_timeout_seconds"] = acp_timeout
+
+        if "antigravity_acp_client_fs_read" in new_config:
+            if not isinstance(new_config["antigravity_acp_client_fs_read"], bool):
+                raise HTTPException(status_code=400, detail="ACP 文件读取声明必须是布尔值")
 
         for pacing_flag, flag_label in (
             ("antigravity_pacing_enabled", "Antigravity请求节奏开关"),

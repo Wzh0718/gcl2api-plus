@@ -7442,6 +7442,20 @@ function populateConfigForm() {
     setConfigField('antigravityTtftFallbackSeconds', c.antigravity_ttft_fallback_seconds ?? 30);
     setConfigField('antigravityHubVersion', c.antigravity_hub_version || '');
     setConfigField('antigravityHubCl', c.antigravity_hub_cl || '');
+    setConfigField('antigravityCliSurface', c.antigravity_cli_surface || 'tui');
+    setConfigField('antigravityAcpCommand', c.antigravity_acp_command || 'agy');
+    setConfigField('antigravityAcpSubcommand', c.antigravity_acp_subcommand || 'acp');
+    setConfigField('antigravityAcpAuthMethod', c.antigravity_acp_auth_method || 'oauth-personal');
+    setConfigField('antigravityAcpModel', c.antigravity_acp_model || '');
+    setConfigField('antigravityAcpCwd', c.antigravity_acp_cwd || '');
+    setConfigField('antigravityAcpTimeoutSeconds', c.antigravity_acp_timeout_seconds ?? 300);
+    setConfigField('antigravityAcpSystemPromptAppend', c.antigravity_acp_system_prompt_append || '');
+    setConfigField('antigravityAcpClientName', c.antigravity_acp_client_name || 'gcli2api');
+    setConfigField('antigravityAcpClientVersion', c.antigravity_acp_client_version || '1.0');
+    const acpFsRead = document.getElementById('antigravityAcpClientFsRead');
+    if (acpFsRead) {
+        acpFsRead.checked = c.antigravity_acp_client_fs_read === true;
+    }
     document.getElementById('antigravityPacingEnabled').checked = Boolean(c.antigravity_pacing_enabled !== false);
     setConfigField('antigravityPacingBaseMs', c.antigravity_pacing_base_ms ?? 80);
     for (const [key, id] of Object.entries(pacingIntervalFields)) {
@@ -7759,6 +7773,17 @@ async function saveConfig() {
             antigravity_ttft_fallback_seconds: ttftSeconds,
             antigravity_hub_version: getValue('antigravityHubVersion'),
             antigravity_hub_cl: getValue('antigravityHubCl'),
+            antigravity_cli_surface: getValue('antigravityCliSurface', 'tui'),
+            antigravity_acp_command: getValue('antigravityAcpCommand', 'agy'),
+            antigravity_acp_subcommand: getValue('antigravityAcpSubcommand', 'acp'),
+            antigravity_acp_auth_method: getValue('antigravityAcpAuthMethod', 'oauth-personal'),
+            antigravity_acp_model: getValue('antigravityAcpModel'),
+            antigravity_acp_cwd: getValue('antigravityAcpCwd'),
+            antigravity_acp_timeout_seconds: getFloat('antigravityAcpTimeoutSeconds', 300),
+            antigravity_acp_client_fs_read: document.getElementById('antigravityAcpClientFsRead')?.checked ?? false,
+            antigravity_acp_system_prompt_append: getValue('antigravityAcpSystemPromptAppend'),
+            antigravity_acp_client_name: getValue('antigravityAcpClientName', 'gcli2api'),
+            antigravity_acp_client_version: getValue('antigravityAcpClientVersion', '1.0'),
             antigravity_pacing_enabled: getChecked('antigravityPacingEnabled'),
             antigravity_pacing_base_ms: getInt('antigravityPacingBaseMs', 80),
             ...pacingIntervals,

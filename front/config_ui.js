@@ -3,6 +3,7 @@
     const groups = [
         ['账号复检', 'antigravity403Recheck'],
         ['模型与客户端版本', 'antigravityModelFallbackChain|antigravityHub'],
+        ['CLI 客户端（TUI / ACP）', 'antigravityCliSurface|antigravityAcp'],
         ['请求节奏', 'antigravityPacing'],
         ['全局容量与休眠', 'antigravityFleet|antigravityDormant'],
         ['账号用量与额度保护', 'antigravityAccount|antigravityQuotaGuard'],
