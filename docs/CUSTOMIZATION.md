@@ -206,14 +206,15 @@ Redis 侧状态自愈，没有额外清理任务：
 | `SERVICE_USAGE_API_URL` | Service Usage API 端点 | `https://serviceusage.googleapis.com` |
 | `CODE_ASSIST_ENDPOINT` | Code Assist API 端点 | `https://cloudcode-pa.googleapis.com` |
 | `ANTIGRAVITY_API_URL` ★ | Antigravity 上游地址；保持默认 daily 地址时自动按 sandbox→daily→prod 降级，自定义反代地址后不再降级 | `https://daily-cloudcode-pa.googleapis.com` |
+| `ANTIGRAVITY_BUSINESS_API_URL` ★ | Gemini Teams / Workspace / Enterprise 业务账号的 Business AI Code 上游（`fetchConfig` / `fetchQuotaStatus` / `generateContent`） | `https://businessaicode.googleapis.com` |
 
 ### Antigravity 行为
 
 | 变量 | 作用 | 默认值 |
 | --- | --- | --- |
 | `ENABLE_GEMINICLI` ★ | 是否启用 GeminiCLI 路由 | `false` |
-| `ANTIGRAVITY_AGY_CLI_VERSION` ★ | 模拟的 agy CLI 版本号（与构建号成对核验；低于 1.5.31 可能被上游按 free 档处理，Gemini Business 会掉权益） | `1.5.31` |
-| `ANTIGRAVITY_AGY_CLI_BUILD` ★ | 与 `ANTIGRAVITY_AGY_CLI_VERSION` 配套的 UA `cl`，必须从对应官方二进制实抓 | `1044443475` |
+| `ANTIGRAVITY_AGY_CLI_VERSION` ★ | 模拟的 agy CLI 版本号（与构建号成对核验；低于 1.5.31 可能被上游按 free 档处理，1.5.32 修复了非 consumer 会话误打 consumer 启动/额度端点的问题） | `1.5.32` |
+| `ANTIGRAVITY_AGY_CLI_BUILD` ★ | 与 `ANTIGRAVITY_AGY_CLI_VERSION` 配套的 UA `cl`，必须从对应官方二进制实抓 | `1045645575` |
 | `ANTIGRAVITY_CLI_SURFACE` ★ | 模拟的客户端形态：`tui`（默认）或 `acp`；决定 UA 的 `host_path` 字段和 CLI system 基线（`<cli_overrides>`）。面板「兼容与模型 → CLI 客户端（TUI / ACP）」的 `antigravity_cli_surface` 优先于本变量 | `tui` |
 | `ANTIGRAVITY_CLI_HOST_PATH` ★ | ACP 形态 UA 的 `host_path`，对应 `initialize.clientInfo` 的 `name/version` | `unknown/unknown` |
 | `ANTIGRAVITY_CLI_DATACOLLECTION_OPT_IN` ★ | ACP 形态 UA 是否追加 `datacollection_opt_in`（`true`/`false`）；留空不追加 | 空 |

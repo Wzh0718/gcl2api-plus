@@ -52,6 +52,7 @@ ENV_MAPPINGS = {
     "RESOURCE_MANAGER_API_URL": "resource_manager_api_url",
     "SERVICE_USAGE_API_URL": "service_usage_api_url",
     "ANTIGRAVITY_API_URL": "antigravity_api_url",
+    "ANTIGRAVITY_BUSINESS_API_URL": "antigravity_business_api_url",
     "ANTIGRAVITY_NETWORK_CHECK_ENABLED": "antigravity_network_check_enabled",
     "ANTIGRAVITY_NETWORK_CHECK_TTL_SECONDS": "antigravity_network_check_ttl_seconds",
     "ANTIGRAVITY_EGRESS_IP_CHECK_URL": "antigravity_egress_ip_check_url",
@@ -1372,6 +1373,7 @@ async def get_service_usage_api_url() -> str:
 # （对齐 Antigravity-Manager：sandbox → daily → prod）
 ANTIGRAVITY_DEFAULT_API_URL = "https://daily-cloudcode-pa.googleapis.com"
 ANTIGRAVITY_PROD_API_URL = "https://cloudcode-pa.googleapis.com"
+ANTIGRAVITY_DEFAULT_BUSINESS_API_URL = "https://businessaicode.googleapis.com"
 ANTIGRAVITY_API_URL_FALLBACKS = [
     "https://daily-cloudcode-pa.sandbox.googleapis.com",
     "https://daily-cloudcode-pa.googleapis.com",
@@ -1415,6 +1417,22 @@ async def get_antigravity_api_url_candidates() -> list:
     当前配置下的 Antigravity 降级候选 host 列表（用于轻量端点重试）。
     """
     return antigravity_host_candidates(await get_antigravity_api_url())
+
+
+async def get_antigravity_business_api_url() -> str:
+    """Business AI Code（Gemini Teams / Workspace / Enterprise）API 基础地址。
+
+    对应官方 1.5.32 业务账号使用的 ``businessaicode.googleapis.com``。
+    Environment variable: ANTIGRAVITY_BUSINESS_API_URL
+    Database config key: antigravity_business_api_url
+    """
+    return str(
+        await get_config_value(
+            "antigravity_business_api_url",
+            ANTIGRAVITY_DEFAULT_BUSINESS_API_URL,
+            "ANTIGRAVITY_BUSINESS_API_URL",
+        )
+    )
 
 
 async def get_antigravity_network_check_enabled() -> bool:

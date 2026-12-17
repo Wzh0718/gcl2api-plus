@@ -140,6 +140,42 @@ async def _get_aicode_fetch_config(
     return getattr(response, "status_code", None)
 
 
+async def _get_business_fetch_config(
+    *,
+    access_token: str,
+    project_id: str,
+    proxy_url: Any,
+    credential_data: Dict[str, Any],
+    credential_name: str,
+) -> Optional[int]:
+    """1.5.32 业务账号启动配置：BAIC fetchConfig（带 entitlement.userTier）。"""
+    from urllib.parse import quote, urlencode
+
+    from config import get_antigravity_business_api_url
+    from src.agy_native_transport import agy_native_transport
+    from src.api.antigravity import build_antigravity_headers
+    from src.antigravity_business import business_location, business_user_tier
+
+    base = (await get_antigravity_business_api_url()).rstrip("/")
+    url = (
+        f"{base}/v1beta/projects/{quote(project_id, safe='')}"
+        f"/locations/{quote(business_location(credential_data), safe='')}:fetchConfig"
+    )
+    tier = business_user_tier(credential_data)
+    if tier:
+        url += "?" + urlencode({"entitlement.userTier": tier})
+    headers = build_antigravity_headers(
+        access_token, credential_data=credential_data, credential_name=credential_name
+    )
+    headers["X-Aicode-Account-Track"] = "business"
+    headers["X-Goog-User-Project"] = project_id
+    headers.pop("Content-Type", None)
+    response = await agy_native_transport.request(
+        "GET", url, headers=headers, proxy_url=proxy_url, timeout=20.0
+    )
+    return getattr(response, "status_code", None)
+
+
 async def _get_updater_manifest(*, proxy_url: Any = ...) -> Optional[int]:
     """CLI 的版本清单检查：GET，无 Authorization，UA 为 Go-http-client/2.0。"""
     from src.agy_native_transport import agy_native_transport
@@ -178,6 +214,32 @@ async def bootstrap_account_session(
         return result
     result["skipped"] = False
     data = dict(credential_data or {})
+    from src.antigravity_business import is_antigravity_business_credential
+
+    if is_antigravity_business_credential(data):
+        # 1.5.32 业务会话不把 startup/quota 请求发往 consumer 端点。
+        try:
+            result["fetch_config"] = await _get_business_fetch_config(
+                access_token=access_token,
+                project_id=project_id,
+                proxy_url=proxy_url,
+                credential_data=data,
+                credential_name=credential_name,
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.debug(
+                f"[AGY BOOTSTRAP] business fetchConfig 失败: {type(exc).__name__}: {exc}"
+            )
+        try:
+            result["updater"] = await _get_updater_manifest(proxy_url=proxy_url)
+        except Exception as exc:  # noqa: BLE001
+            log.debug(f"[AGY BOOTSTRAP] updater manifest 失败: {type(exc).__name__}: {exc}")
+        log.info(
+            f"[AGY BOOTSTRAP] {credential_name} business fetch_config="
+            f"{result['fetch_config']} updater={result['updater']}"
+        )
+        return result
+
     try:
         result["admin_controls"] = await _post_fetch_admin_controls(
             access_token=access_token, project_id=project_id, proxy_url=proxy_url,

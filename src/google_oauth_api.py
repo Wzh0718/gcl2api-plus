@@ -75,6 +75,7 @@ async def refresh_access_token_with_clients(
     refresh_token: str,
     proxy_url: Any = ...,
     preferred_client_key: Optional[str] = None,
+    scopes: Optional[List[str]] = None,
 ) -> Tuple[Dict[str, Any], Optional[str]]:
     """Refresh through one stable OAuth client and the official Go transport profile."""
     oauth_base_url = await get_oauth_proxy_url()
@@ -86,6 +87,11 @@ async def refresh_access_token_with_clients(
         "refresh_token": refresh_token,
         "grant_type": "refresh_token",
     }
+    # 1.5.32 unified token 只有 flexible-api scope；官方 CLI 在刷新时用
+    # ``scope=...`` 降级到 cloud-platform / aicode 等实际调用所需 scope。
+    # 旧版个人 OAuth token 不传 scope，保持原有刷新行为。
+    if scopes:
+        data["scope"] = " ".join(scopes)
     from config import get_antigravity_native_transport_enabled_sync
 
     evidence_context = dict(
@@ -133,6 +139,29 @@ async def refresh_access_token_with_clients(
     )
 
 
+def _credential_scopes_from_dict(data: Dict[str, Any]) -> List[str]:
+    """恢复 unified 凭证的刷新 scope 集合。
+
+    旧版凭证没有 scope 字段，返回空列表，刷新请求不带 ``scope``。
+    """
+    explicit = data.get("token_scopes") or data.get("scopes")
+    if isinstance(explicit, (list, tuple)):
+        scopes = [str(item).strip() for item in explicit if str(item).strip()]
+        if scopes:
+            return scopes
+    if data.get("unified"):
+        from src.antigravity_business import (
+            ACCOUNT_TRACK_BUSINESS,
+            antigravity_account_track,
+            unified_scope_list,
+        )
+
+        return unified_scope_list(
+            business=antigravity_account_track(data) == ACCOUNT_TRACK_BUSINESS
+        )
+    return []
+
+
 class Credentials:
     """凭证类"""
 
@@ -146,6 +175,7 @@ class Credentials:
         project_id: str = None,
         proxy_url: Any = ...,
         oauth_client_key: str = None,
+        scopes: Optional[List[str]] = None,
     ):
         self.access_token = access_token
         self.refresh_token = refresh_token
@@ -155,6 +185,7 @@ class Credentials:
         self.project_id = project_id
         self.proxy_url = proxy_url
         self.oauth_client_key = oauth_client_key
+        self.scopes = list(scopes or [])
         self._refresh_callback = None
 
         # 反代配置将在使用时异步获取
@@ -206,6 +237,7 @@ class Credentials:
             self.refresh_token,
             proxy_url=self.proxy_url,
             preferred_client_key=self._antigravity_preferred_client_key(),
+            scopes=self.scopes or None,
         )
         self.access_token = token_data["access_token"]
 
@@ -317,6 +349,7 @@ class Credentials:
             project_id=data.get("project_id"),
             proxy_url=data.get("proxy_url", ...),
             oauth_client_key=data.get("oauth_client_key"),
+            scopes=_credential_scopes_from_dict(data),
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -814,6 +847,7 @@ async def warm_antigravity_environment(
     project_id: Optional[str],
     *,
     proxy_url: Any = ...,
+    credential_data: Optional[Dict[str, Any]] = None,
 ) -> None:
     """按官方客户端环境形状补发 fetchUserInfo / listExperiments。
 
@@ -823,6 +857,13 @@ async def warm_antigravity_environment(
     """
     if not project_id:
         return
+    if credential_data:
+        from src.antigravity_business import is_antigravity_business_credential
+
+        if is_antigravity_business_credential(credential_data):
+            # 1.5.32 业务账号的 startup 请求走 BAIC fetchConfig，
+            # 不再向 consumer 端点发送 fetchUserInfo / listExperiments。
+            return
     async def send(path, body):
         try:
             await post_async(
