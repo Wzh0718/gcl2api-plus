@@ -65,6 +65,9 @@ def _mock_load_code_assist(monkeypatch, response=None, exc=None):
         ("g1-pro-tier", "Antigravity Starter Quota", "paid"),
         ("free-tier", "Google AI Ultra", "free"),
         ("standard-tier", "Standard", "paid"),
+        # 1.5.31 新增的 Gemini Business（Ultra for Business）paidTier
+        ("ws-ai-ultra-business-tier", "Gemini Business", "paid"),
+        ("ws-ai-ultra-business-tier", None, "paid"),
         ("future-tier", "Google AI Pro", "paid"),
         ("future-tier", "Profile Preview", "unknown"),
         (None, "Google AI Ultra", "paid"),

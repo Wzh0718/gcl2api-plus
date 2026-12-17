@@ -115,27 +115,28 @@ def response_function_calls(details: Dict[str, Any]) -> List[str]:
     return names
 
 
-# agy CLI 1.5.x 的 system 是终端任务助手版（11 段、含 terminal_sandbox），
-# 与 hub 的编码助手基线是两套文档；先据此识别，避免被判成 <=2.31 的旧 hub 基线。
-# hub 与 CLI 共用 <terminal_sandbox> 段落，只用 identity 第二句区分：
+# agy CLI 1.5.x 的 system 是终端任务助手版，与 hub 的编码助手基线是两套文档；
+# 先据此识别，避免被判成 <=2.31 的旧 hub 基线。1.5.20 带 <terminal_sandbox>，
+# 1.5.31 删掉了该段并新增 <cli_overrides>；identity 第二句始终是 CLI 独有：
 # hub 是 "pair programming with a USER to solve their coding task"，
 # CLI 是 "working with a USER to solve their task"。
-_CLI_BASELINE_MARKERS = (
-    'You are working with a USER to solve their task',
-    '<terminal_sandbox>',
-)
+_CLI_BASELINE_IDENTITY = 'You are working with a USER to solve their task'
+_CLI_BASELINE_SECTION_MARKERS = ('<terminal_sandbox>', '<cli_overrides>')
 
 
 def _cli_baseline_text(text: str) -> bool:
-    """是否 agy CLI 基线（11 段终端任务助手文档）。"""
-    return all(marker in (text or '') for marker in _CLI_BASELINE_MARKERS)
+    """是否 agy CLI 基线（1.5.20 的 terminal_sandbox 或 1.5.31 的 cli_overrides）。"""
+    body = text or ''
+    return _CLI_BASELINE_IDENTITY in body and any(
+        marker in body for marker in _CLI_BASELINE_SECTION_MARKERS
+    )
 
 
 def detect_baseline_version(text: str) -> str:
     """按段落特征判断基线版本；无法判断返回 'unknown'。"""
     if not text:
         return 'absent'
-    if all(marker in text for marker in _CLI_BASELINE_MARKERS):
+    if _cli_baseline_text(text):
         return 'cli-1.5.x'
     if all(marker in text for marker in _BASELINE_235_MARKERS):
         return '2.35.x'

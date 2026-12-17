@@ -701,27 +701,28 @@ async def test_heartbeat_event_is_emitted_with_configured_probability(telemetry,
 
 
 @pytest.mark.asyncio
-async def test_begin_accepts_snake_case_session_id(telemetry, monkeypatch):
-    """信封只发 session_id；begin 必须按 snake_case 校验，否则所有 agent 请求被丢弃。"""
+async def test_begin_accepts_camel_case_and_legacy_session_id(telemetry, monkeypatch):
+    """1.5.31 信封发 sessionId；旧网关/回滚版本曾发 session_id，两者都要能校验。"""
     from src.api.antigravity import _derive_session_id
 
     db, service, sent = telemetry
     await service.configure('a.json', 'send')
-    payload = {
-        "requestType": "agent",
-        "request": {
-            "session_id": _derive_session_id("", "a.json"),
-            "labels": {"cascade_id": "c", "trajectory_id": "t"},
-        },
-    }
-    attempt = await service.begin(
-        "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent",
-        payload,
-        {"Authorization": "Bearer a-token", "User-Agent": _ua()},
-        'http://a-proxy:8080',
-        "antigravity",
-    )
-    assert attempt is not None, "snake_case session_id 仍被判定不匹配"
+    for field in ('sessionId', 'session_id'):
+        payload = {
+            "requestType": "agent",
+            "request": {
+                field: _derive_session_id("", "a.json"),
+                "labels": {"cascade_id": "c", "trajectory_id": "t"},
+            },
+        }
+        attempt = await service.begin(
+            "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent",
+            payload,
+            {"Authorization": "Bearer a-token", "User-Agent": _ua()},
+            'http://a-proxy:8080',
+            "antigravity",
+        )
+        assert attempt is not None, f"{field} 被判定不匹配"
 
 
 def _ua():

@@ -334,3 +334,31 @@ async def test_baseline_is_the_official_2352_prompt_without_runtime_block():
     # 运行时块（workspace / conversation / appDataDir 实例值）不得进仓库基线。
     assert '<user_information>' not in text
     assert 'Conversation ID:' not in text
+
+
+def test_cli_baseline_is_1_5_31_and_tracks_surface(monkeypatch):
+    """TUI/ACP 两套 1.5.31 基线按 surface 选择，动态占位符不泄漏。"""
+    from src.converter.antigravity_system_prompt import (
+        CLI_PROMPT_VERSION,
+        CLI_PROMPT_VERSION_ACP,
+        baseline_prompt,
+    )
+
+    assert CLI_PROMPT_VERSION == 'cli-1.5.31'
+    assert CLI_PROMPT_VERSION_ACP == 'cli-1.5.31-acp'
+    monkeypatch.setenv('ANTIGRAVITY_CHANNEL', 'cli')
+    monkeypatch.setenv('ANTIGRAVITY_CLI_SURFACE', 'tui')
+    tui = baseline_prompt()
+    monkeypatch.setenv('ANTIGRAVITY_CLI_SURFACE', 'acp')
+    acp = baseline_prompt()
+
+    for text in (tui, acp):
+        assert 'You are working with a USER to solve their task' in text
+        assert '<cli_overrides>' in text
+        for placeholder in ('{{APP_DATA_DIR}}', '{{WORKSPACE}}', '{{WORKDIR}}'):
+            assert placeholder not in text
+        # 会话 ID 要等选号后才替换，converter 阶段保留占位。
+        assert '{{CONVERSATION_ID}}' in text
+    assert 'review it with `/artifact`' not in tui
+    assert 'review it with `/artifact`' in acp
+    assert tui != acp

@@ -18,12 +18,14 @@
 | 面板键 | 环境变量 | 默认 | 说明 |
 |---|---|---|---|
 | `antigravity_acp_command` | `AGY_ACP_COMMAND` | `agy` | 可执行文件；自动走 `which` |
-| `antigravity_acp_auth_method` | `AGY_ACP_AUTH_METHOD` | `oauth-personal` | `oauth-personal` / `oauth-business` |
+| `antigravity_acp_auth_method` | `AGY_ACP_AUTH_METHOD` | `oauth-personal` | `oauth-personal`；1.5.31 起不再宣告 `oauth-business`，旧配置会自动回退到 `oauth-personal` |
 | `antigravity_acp_model` | `AGY_ACP_MODEL` | 空 | 空则取 `session/new` 的第一个 `availableModels` |
 | `antigravity_acp_cwd` | `AGY_ACP_CWD` | 进程 cwd | 会话工作目录 |
 | `antigravity_acp_timeout_seconds` | `AGY_ACP_TIMEOUT_SECONDS` | `300` | 单轮 prompt 超时 |
 | `antigravity_acp_client_fs_read` | `AGY_ACP_CLIENT_FS_READ` | `false` | 声明 `fs.readTextFile`；写文件始终 false |
 | `antigravity_acp_system_prompt_append` | `AGY_ACP_SYSTEM_PROMPT_APPEND` | 空 | 仅当 agent 声明 `_meta.antigravity.systemPrompt.append` 时生效 |
+| `antigravity_acp_client_name` | `AGY_ACP_CLIENT_NAME` | `gcli2api` | `initialize.clientInfo.name`；1.5.31 会把它映射为 UA `host_path` 的前半段 |
+| `antigravity_acp_client_version` | `AGY_ACP_CLIENT_VERSION` | `1.0` | `initialize.clientInfo.version`；未声明时为 `unknown/unknown` |
 | `antigravity_acp_subcommand` | `AGY_ACP_SUBCOMMAND` | `acp` | 传空串表示直接执行 command（测试桩/wrapper） |
 
 ## 账号级（凭证 JSON）
@@ -60,7 +62,30 @@ python scripts/agy_acp_probe.py --model gemini-4-hydrogen-high \
 
 - `>=1.5.1`：模型对所有 ACP 客户端开放（更早只给白名单编辑器）；
 - `>=1.5.0`：下一条 prompt 可 steer 运行中的 turn；
-- `>=1.5.22`：不再声明 `mcpCapabilities`，但仍接受用户配置的 HTTP MCP。
+- `>=1.5.22`：一度不再声明 `mcpCapabilities`；`>=1.5.26` 起在默认单进程模式重新
+  声明 `mcpCapabilities.http` 并支持 HTTP MCP（旧配置仍兼容）。
+- `>=1.5.31`：`authenticate` 的 `authMethods` 只保留 `oauth-personal` / `gemini-api-key` /
+  `agent-platform`，移除 `oauth-business`；业务账号登录后按 license 识别。
+  `initialize` 的 `clientInfo` 会进入 UA 的 `host_path=<name>/<version>`；
+  同时 ACP 的 `/usage` 通过 `available_commands_update` 宣告。
+
+## 1.5.31 适配说明
+
+- **UA 形态**：1.5.31 TUI 的 UA 以 `...; auth_method=consumer)` 结尾；ACP 在其后
+  追加 `; host_path=<clientInfo.name>/<clientInfo.version>`，使用
+  `--disable-telemetry` 时还会追加 `; datacollection_opt_in=false`。
+  网关侧用 `ANTIGRAVITY_CLI_SURFACE=tui|acp` 选择对应形态，ACP 形态的
+  `host_path` 默认 `unknown/unknown`，可用 `ANTIGRAVITY_CLI_HOST_PATH` 覆盖；
+  `ANTIGRAVITY_CLI_DATACOLLECTION_OPT_IN=false` 可补齐遥测关闭字段。
+- **System 基线**：`src/prompts/antigravity-cli-1.5.31.txt`（TUI）与
+  `antigravity-cli-1.5.31-acp.txt`（ACP）均来自 1.5.31 隔离环境实抓；两者只有
+  `<cli_overrides>` 的 plan/artifact 审批说明不同。基线由同一 surface 开关选择。
+- **生成信封**：1.5.31 的 `streamGenerateContent.request` 使用 camelCase
+  `sessionId`（int64 字符串）而不是旧网关曾使用的 `session_id`；Gemini 4 系在
+  `generationConfig.thinkingConfig` 使用 `thinkingLevel`（low/medium/high/xhigh）。
+- **版本/构建号**：UA 默认 `antigravity/cli/1.5.31` + `cl=1044443475`。
+  1.5.31 能识别 `ws-ai-ultra-business-tier` 等业务档位；低于 1.5.31 的 CLI
+  可能把 Gemini Business 账号显示/回落为 free，因此不要回退到旧版本。
 
 ## 测试
 
